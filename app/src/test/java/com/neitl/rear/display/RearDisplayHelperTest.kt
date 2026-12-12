@@ -1,0 +1,50 @@
+package com.neitl.rear.display
+
+import android.view.Display
+import com.neitl.rear.ui.ThemeId
+import com.neitl.rear.ui.ThemeManager
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class RearDisplayHelperTest {
+
+    @Test
+    fun picksFirstNonDefaultDisplay() {
+        val main = DisplayDescriptor(Display.DEFAULT_DISPLAY, "Built-in", 1200, 2670, 480, Display.STATE_ON)
+        val rear = DisplayDescriptor(1, "Xiaomi SubScreen", 520, 560, 320, Display.STATE_OFF)
+
+        assertNull(RearDisplayHelper.pickRearDisplay(listOf(main)))
+        assertEquals(rear, RearDisplayHelper.pickRearDisplay(listOf(main, rear)))
+    }
+
+    @Test
+    fun buildsSafeStartActivityArgs() {
+        val args = RearDisplayHelper.buildStartActivityArgs(1, "com.neitl.rear/com.neitl.rear.ui.RearActivity")
+        assertArrayEquals(
+            arrayOf("am", "start", "--display", "1", "-n", "com.neitl.rear/com.neitl.rear.ui.RearActivity"),
+            args
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsShellMetacharactersInComponent() {
+        RearDisplayHelper.buildStartActivityArgs(1, "com.neitl.rear/.RearActivity; id")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsNegativeDisplayId() {
+        RearDisplayHelper.buildStartActivityArgs(-1, "com.neitl.rear/.RearActivity")
+    }
+
+    @Test
+    fun supportsAllTenNeitlThemes() {
+        assertEquals(10, ThemeId.entries.size)
+        for (id in ThemeId.entries) {
+            val pal = ThemeManager.palette(id)
+            assertEquals(id, pal.id)
+            assertEquals(id == ThemeId.PAPER, pal.isLight)
+        }
+    }
+}

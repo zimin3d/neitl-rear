@@ -1,0 +1,3 @@
+-keep class com.neitl.rear.ui.RearActivity { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
