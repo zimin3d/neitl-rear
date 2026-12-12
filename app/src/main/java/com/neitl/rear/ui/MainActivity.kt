@@ -19,7 +19,11 @@ import com.neitl.rear.data.RearPrefs
 import com.neitl.rear.display.RearDisplayHelper
 import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.CalendarReader
+import com.neitl.rear.update.RearUpdater
+import com.neitl.rear.update.ReleaseInfo
+import com.neitl.rear.update.UpdateCheckResult
 import rikka.shizuku.Shizuku
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -30,6 +34,11 @@ class MainActivity : Activity() {
     private lateinit var rootScroll: ScrollView
     private lateinit var container: LinearLayout
     private var activePresentation: RearPresentation? = null
+    private var updateStatusText: String = "Текущая версия: v${BuildConfig.VERSION_NAME}"
+    private var updateStatusColor: Int = 0
+    private var availableRelease: ReleaseInfo? = null
+    private var updateBusy: Boolean = false
+    private var pendingInstallApk: File? = null
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val ruLocale = Locale("ru", "RU")
 
@@ -68,6 +77,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val pending = pendingInstallApk
+        if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = null
+            RearUpdater.installApk(this, pending)
+        }
         render()
     }
 
@@ -122,7 +136,7 @@ class MainActivity : Activity() {
         container.addView(TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
-            text = "Календарь и будильники на 2-м экране Xiaomi 17 Pro (без INTERNET)"
+            text = "Календарь и будильники на 2-м экране Xiaomi 17 Pro"
             setTextColor(theme.textSecondary)
             setPadding(0, 0, 0, dp(12))
         })
@@ -313,7 +327,23 @@ class MainActivity : Activity() {
             }
         }
 
-        // 5. Theme switcher
+        // 5. Updates (GitHub Releases with SHA-256 cert pinning)
+        container.addView(sectionLabel("ОБНОВЛЕНИЯ (GITHUB)"))
+        val statusColor = if (updateStatusColor != 0) updateStatusColor else theme.textSecondary
+        container.addView(infoLine(updateStatusText, statusColor))
+        if (!updateBusy) {
+            container.addView(actionButton("[ Проверить обновления ]") {
+                checkUpdates()
+            })
+            availableRelease?.let { rel ->
+                val kb = if (rel.sizeBytes > 0L) " (${rel.sizeBytes / 1024} КБ)" else ""
+                container.addView(actionButton("[ Скачать и установить v${rel.version}$kb ]") {
+                    downloadAndInstall(rel)
+                })
+            }
+        }
+
+        // 6. Theme switcher
         container.addView(sectionLabel("ТЕМА ОФОРМЛЕНИЯ"))
         ThemeId.entries.forEach { id ->
             val mark = if (id == theme.id) "● " else "  "
@@ -377,6 +407,79 @@ class MainActivity : Activity() {
             }
             setOnClickListener { onClick() }
         }
+
+    private fun checkUpdates() {
+        if (updateBusy || bgExecutor.isShutdown) return
+        updateBusy = true
+        updateStatusText = "Проверка обновлений..."
+        updateStatusColor = theme.textSecondary
+        render()
+        bgExecutor.execute {
+            val res = RearUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                updateBusy = false
+                when (res) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        availableRelease = res.release
+                        updateStatusText = "● Доступна версия v${res.release.version}"
+                        updateStatusColor = theme.accent
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        availableRelease = null
+                        val latest = res.latestVersion?.let { " (последняя v$it)" } ?: ""
+                        updateStatusText = "● Установлена актуальная v${res.currentVersion}$latest"
+                        updateStatusColor = theme.accent
+                    }
+                    is UpdateCheckResult.Error -> {
+                        updateStatusText = "● Ошибка проверки: ${res.message}"
+                        updateStatusColor = theme.danger
+                    }
+                }
+                render()
+            }
+        }
+    }
+
+    private fun downloadAndInstall(release: ReleaseInfo) {
+        if (updateBusy || bgExecutor.isShutdown) return
+        updateBusy = true
+        updateStatusText = "Загрузка v${release.version}: 0%"
+        updateStatusColor = theme.warn
+        render()
+        bgExecutor.execute {
+            try {
+                val file = RearUpdater.downloadApk(this, release, BuildConfig.VERSION_NAME) { pct ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateStatusText = "Загрузка v${release.version}: $pct%"
+                            render()
+                        }
+                    }
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    updateBusy = false
+                    updateStatusText = "● APK проверен (SHA-256 OK), запуск установки..."
+                    updateStatusColor = theme.accent
+                    val started = RearUpdater.installApk(this, file)
+                    if (!started) {
+                        pendingInstallApk = file
+                        Toast.makeText(this, "Разрешите установку из этого источника", Toast.LENGTH_LONG).show()
+                    }
+                    render()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    updateBusy = false
+                    updateStatusText = "● Ошибка загрузки: ${e.message}"
+                    updateStatusColor = theme.danger
+                    render()
+                }
+            }
+        }
+    }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
