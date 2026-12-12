@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -27,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var theme: ThemePalette
     private lateinit var rootScroll: ScrollView
     private lateinit var container: LinearLayout
+    private var activePresentation: RearPresentation? = null
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val ruLocale = Locale("ru", "RU")
 
@@ -70,8 +73,17 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        dismissPresentation()
         Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
         bgExecutor.shutdownNow()
+    }
+
+    private fun dismissPresentation() {
+        try {
+            activePresentation?.dismiss()
+        } catch (_: Exception) {
+        }
+        activePresentation = null
     }
 
     override fun onRequestPermissionsResult(
@@ -115,30 +127,26 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(12))
         })
 
-        // 1. Shizuku & Calendar Permissions
-        val shizukuRunning = RearDisplayHelper.isShizukuAvailable()
-        val shizukuGranted = RearDisplayHelper.hasShizukuPermission()
+        // 1. Permissions (Native Overlay + Calendar)
+        val overlayGranted = Settings.canDrawOverlays(this)
         val calGranted = CalendarReader.hasPermission(this)
 
-        container.addView(sectionLabel("СТАТУС И РАЗРЕШЕНИЯ"))
+        container.addView(sectionLabel("РАЗРЕШЕНИЯ (БЕЗ SHIZUKU И БЕЗ ROOT)"))
         container.addView(infoLine(
-            when {
-                !shizukuRunning -> "● Shizuku: не запущен"
-                !shizukuGranted -> "● Shizuku: запущен — требуется разрешение"
-                else -> "● Shizuku: активен и разрешён (UID 2000)"
-            },
-            when {
-                !shizukuRunning -> theme.danger
-                !shizukuGranted -> theme.warn
-                else -> theme.accent
-            }
+            if (overlayGranted) "● Поверх других окон (Overlay): разрешено"
+            else "● Поверх других окон (Overlay): нет доступа",
+            if (overlayGranted) theme.accent else theme.warn
         ))
-        if (shizukuRunning && !shizukuGranted) {
-            container.addView(actionButton("[ Выдать доступ в Shizuku ]") {
+        if (!overlayGranted) {
+            container.addView(actionButton("[ Разрешить поверх других окон ]") {
                 try {
-                    Shizuku.requestPermission(REQ_SHIZUKU)
-                } catch (_: Throwable) {
-                    Toast.makeText(this, "Не удалось запросить доступ Shizuku", Toast.LENGTH_SHORT).show()
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: Exception) {
                 }
             })
         }
@@ -234,23 +242,42 @@ class MainActivity : Activity() {
         })
         container.addView(offsetRow2)
 
-        // 4. Launch actions
-        container.addView(sectionLabel("ЗАПУСК"))
+        // 4. Launch actions (Native first — no Shizuku needed!)
+        container.addView(sectionLabel("ЗАПУСК НА 2-М ЭКРАНЕ (БЕЗ SHIZUKU)"))
         val targetDisplayId = rear?.displayId ?: 1
-        container.addView(actionButton("[ Вывести на 2-й экран (displayId=$targetDisplayId) ]") {
-            if (!RearDisplayHelper.hasShizukuPermission()) {
-                Toast.makeText(this, "Сначала запустите Shizuku и выдайте разрешение", Toast.LENGTH_SHORT).show()
+
+        container.addView(actionButton("[ 1. Нативный запуск Activity (displayId=$targetDisplayId) ]") {
+            val res = RearDisplayHelper.launchViaActivityOptions(this, targetDisplayId, theme.id.id)
+            res.fold(
+                onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+                onFailure = { err -> Toast.makeText(this, "HyperOS заблокировала: ${err.message}", Toast.LENGTH_LONG).show() }
+            )
+        })
+
+        val presActive = activePresentation?.isShowing == true
+        container.addView(actionButton(
+            if (presActive) "[ 2. Скрыть нативный Presentation ]"
+            else "[ 2. Показать нативный Presentation (displayId=$targetDisplayId) ]"
+        ) {
+            if (presActive) {
+                dismissPresentation()
+                render()
                 return@actionButton
             }
-            val comp = "$packageName/${RearActivity::class.java.name}"
-            bgExecutor.execute {
-                val res = RearDisplayHelper.launchOnDisplayViaShizuku(targetDisplayId, comp)
-                runOnUiThread {
-                    res.fold(
-                        onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
-                        onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
-                    )
-                }
+            val rearDisplay = RearDisplayHelper.findRearDisplayObject(this, rear?.displayId)
+            if (rearDisplay == null) {
+                Toast.makeText(this, "Второй дисплей не найден в DisplayManager", Toast.LENGTH_LONG).show()
+                return@actionButton
+            }
+            try {
+                dismissPresentation()
+                val pres = RearPresentation(this, rearDisplay, theme, prefs)
+                pres.show()
+                activePresentation = pres
+                Toast.makeText(this, "Presentation показан на displayId=${rearDisplay.displayId}", Toast.LENGTH_SHORT).show()
+                render()
+            } catch (t: Throwable) {
+                Toast.makeText(this, "Presentation ошибка: ${t.message}", Toast.LENGTH_LONG).show()
             }
         })
 
@@ -259,6 +286,32 @@ class MainActivity : Activity() {
                 putExtra(ThemeManager.EXTRA_THEME, theme.id.id)
             })
         })
+
+        // Optional Shizuku fallback (only shown if user wants it)
+        if (RearDisplayHelper.isShizukuAvailable()) {
+            container.addView(sectionLabel("ЗАПАСНОЙ РЕЖИМ (SHIZUKU)"))
+            if (!RearDisplayHelper.hasShizukuPermission()) {
+                container.addView(actionButton("[ Выдать доступ в Shizuku ]") {
+                    try {
+                        Shizuku.requestPermission(REQ_SHIZUKU)
+                    } catch (_: Throwable) {
+                    }
+                })
+            } else {
+                container.addView(actionButton("[ Запустить через Shizuku (displayId=$targetDisplayId) ]") {
+                    val comp = "$packageName/${RearActivity::class.java.name}"
+                    bgExecutor.execute {
+                        val res = RearDisplayHelper.launchOnDisplayViaShizuku(targetDisplayId, comp)
+                        runOnUiThread {
+                            res.fold(
+                                onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+                                onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
+                            )
+                        }
+                    }
+                })
+            }
+        }
 
         // 5. Theme switcher
         container.addView(sectionLabel("ТЕМА ОФОРМЛЕНИЯ"))

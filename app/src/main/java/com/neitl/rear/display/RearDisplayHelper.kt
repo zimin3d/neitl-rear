@@ -1,10 +1,14 @@
 package com.neitl.rear.display
 
+import android.app.ActivityOptions
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.util.DisplayMetrics
 import android.view.Display
+import com.neitl.rear.ui.RearActivity
+import com.neitl.rear.ui.ThemeManager
 import rikka.shizuku.Shizuku
 
 data class DisplayDescriptor(
@@ -63,6 +67,35 @@ object RearDisplayHelper {
 
     fun pickRearDisplay(displays: List<DisplayDescriptor>): DisplayDescriptor? {
         return displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
+    }
+
+    fun findRearDisplayObject(context: Context, preferredDisplayId: Int? = null): Display? {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return null
+        val candidates = LinkedHashMap<Int, Display>()
+        dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)?.forEach { candidates[it.displayId] = it }
+        dm.displays?.forEach { candidates[it.displayId] = it }
+        dm.getDisplays(CATEGORY_ALL_INCLUDING_DISABLED)?.forEach { candidates[it.displayId] = it }
+        if (preferredDisplayId != null && candidates.containsKey(preferredDisplayId)) {
+            return candidates[preferredDisplayId]
+        }
+        return candidates.values.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
+    }
+
+    /**
+     * Native Android launch without Shizuku or root using ActivityOptions.setLaunchDisplayId().
+     */
+    fun launchViaActivityOptions(context: Context, displayId: Int, themeId: String): Result<String> {
+        return try {
+            val intent = Intent(context, RearActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                putExtra(ThemeManager.EXTRA_THEME, themeId)
+            }
+            val opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+            context.startActivity(intent, opts.toBundle())
+            Result.success("Запущено нативно на displayId=$displayId")
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     internal fun buildStartActivityArgs(displayId: Int, component: String): Array<String> {
