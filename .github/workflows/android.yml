@@ -100,6 +100,7 @@ jobs:
             echo "::add-mask::$KEYSTORE_PASSWORD"
           fi
           set -o pipefail
+          chmod +x ./gradlew
           ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease 2>&1 | tee build.log
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/NEITL-Rear-v${VERSION_NAME}.apk"
