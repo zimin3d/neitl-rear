@@ -1,9 +1,8 @@
 package com.neitl.rear.ui
 
+import android.Manifest
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Display
@@ -12,17 +11,24 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.ActivityCompat
 import com.neitl.rear.BuildConfig
+import com.neitl.rear.data.RearPrefs
 import com.neitl.rear.display.RearDisplayHelper
+import com.neitl.rear.provider.AlarmReader
+import com.neitl.rear.provider.CalendarReader
 import rikka.shizuku.Shizuku
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
+    private lateinit var prefs: RearPrefs
     private lateinit var theme: ThemePalette
     private lateinit var rootScroll: ScrollView
     private lateinit var container: LinearLayout
     private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val ruLocale = Locale("ru", "RU")
 
     private val shizukuPermListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
@@ -33,6 +39,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        prefs = RearPrefs(this)
         syncIncomingTheme()
         Shizuku.addRequestPermissionResultListener(shizukuPermListener)
 
@@ -67,25 +74,27 @@ class MainActivity : Activity() {
         bgExecutor.shutdownNow()
     }
 
-    private fun syncIncomingTheme() {
-        val sp = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val incoming = intent?.getStringExtra(ThemeManager.EXTRA_THEME)
-        if (!incoming.isNullOrBlank()) {
-            sp.edit().putString(KEY_THEME, ThemeId.fromId(incoming).id).apply()
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CALENDAR) {
+            render()
         }
-        theme = ThemeManager.palette(ThemeId.fromId(sp.getString(KEY_THEME, ThemeId.OLED.id)))
     }
 
-    private fun setThemeId(id: ThemeId) {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_THEME, id.id)
-            .apply()
-        theme = ThemeManager.palette(id)
-        render()
+    private fun syncIncomingTheme() {
+        val incoming = intent?.getStringExtra(ThemeManager.EXTRA_THEME)
+        if (!incoming.isNullOrBlank()) {
+            prefs.setThemeId(ThemeId.fromId(incoming))
+        }
+        theme = ThemeManager.palette(prefs.getThemeId())
     }
 
     private fun render() {
+        theme = ThemeManager.palette(prefs.getThemeId())
         ThemeManager.applySystemBars(this, theme)
         rootScroll.setBackgroundColor(theme.bg)
         container.removeAllViews()
@@ -101,20 +110,22 @@ class MainActivity : Activity() {
         container.addView(TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
-            text = "Второй экран Xiaomi 17 Pro / HyperOS (без INTERNET, без root)"
+            text = "Календарь и будильники на 2-м экране Xiaomi 17 Pro (без INTERNET)"
             setTextColor(theme.textSecondary)
-            setPadding(0, 0, 0, dp(16))
+            setPadding(0, 0, 0, dp(12))
         })
 
-        // 1. Shizuku status card
+        // 1. Shizuku & Calendar Permissions
         val shizukuRunning = RearDisplayHelper.isShizukuAvailable()
         val shizukuGranted = RearDisplayHelper.hasShizukuPermission()
-        container.addView(sectionLabel("СТАТУС SHIZUKU"))
+        val calGranted = CalendarReader.hasPermission(this)
+
+        container.addView(sectionLabel("СТАТУС И РАЗРЕШЕНИЯ"))
         container.addView(infoLine(
             when {
-                !shizukuRunning -> "● Shizuku не запущен"
-                !shizukuGranted -> "● Shizuku запущен — требуется разрешение"
-                else -> "● Shizuku активен и разрешён (UID 2000)"
+                !shizukuRunning -> "● Shizuku: не запущен"
+                !shizukuGranted -> "● Shizuku: запущен — требуется разрешение"
+                else -> "● Shizuku: активен и разрешён (UID 2000)"
             },
             when {
                 !shizukuRunning -> theme.danger
@@ -122,7 +133,6 @@ class MainActivity : Activity() {
                 else -> theme.accent
             }
         ))
-
         if (shizukuRunning && !shizukuGranted) {
             container.addView(actionButton("[ Выдать доступ в Shizuku ]") {
                 try {
@@ -133,10 +143,61 @@ class MainActivity : Activity() {
             })
         }
 
-        // 2. Detected displays
+        container.addView(infoLine(
+            if (calGranted) "● Календарь (READ_CALENDAR): разрешён"
+            else "● Календарь (READ_CALENDAR): нет доступа",
+            if (calGranted) theme.accent else theme.warn
+        ))
+        if (!calGranted) {
+            container.addView(actionButton("[ Разрешить чтение календаря ]") {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.READ_CALENDAR),
+                    REQ_CALENDAR
+                )
+            })
+        }
+
+        // 2. Live data summary (Alarms + Calendar)
+        container.addView(sectionLabel("ДАННЫЕ ДЛЯ 2-ГО ЭКРАНА"))
+        val nowMs = System.currentTimeMillis()
+        val nextAlarm = AlarmReader.readNextAlarm(this)
+        if (nextAlarm != null) {
+            val hm = AlarmReader.formatAlarmTime(nextAlarm.triggerMillis, ruLocale)
+            val day = AlarmReader.formatAlarmDay(nextAlarm.triggerMillis, nowMs, ruLocale)
+            val cd = AlarmReader.formatCountdown(nextAlarm.triggerMillis, nowMs)
+            val src = AlarmReader.friendlySourceName(nextAlarm.sourcePackage)
+            container.addView(infoLine("⏰ Будильник: $hm ($day, $cd) — $src", theme.textPrimary))
+        } else {
+            container.addView(infoLine("⏰ Будильник: активных нет", theme.textMuted))
+        }
+
+        val calStatusLine = infoLine(
+            if (calGranted) "📅 Календарь: загрузка..." else "📅 Календарь: ожидает разрешения",
+            theme.textSecondary
+        )
+        container.addView(calStatusLine)
+        if (calGranted && !bgExecutor.isShutdown) {
+            bgExecutor.execute {
+                val events = CalendarReader.getUpcomingEvents(this, nowMs, daysAhead = 14, limit = 10)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val summary = if (events.isEmpty()) {
+                        "📅 Календарь: событий на 14 дней нет"
+                    } else {
+                        val first = events.first()
+                        val lbl = CalendarReader.formatEventTimeLabel(first, nowMs, ruLocale)
+                        "📅 Событий (14 дн.): ${events.size} · след.: $lbl ${first.title}"
+                    }
+                    calStatusLine.text = summary
+                }
+            }
+        }
+
+        // 3. Displays & Camera Safe-Zone Offsets
         val displays = RearDisplayHelper.listDisplays(this)
         val rear = RearDisplayHelper.pickRearDisplay(displays)
-        container.addView(sectionLabel("ОБНАРУЖЕННЫЕ ДИСПЛЕИ (${displays.size})"))
+        container.addView(sectionLabel("ДИСПЛЕИ (${displays.size}) И ОТСТУП ПОД КАМЕРЫ"))
         displays.forEach { d ->
             val stateLabel = when (d.state) {
                 Display.STATE_ON -> "ON"
@@ -146,15 +207,37 @@ class MainActivity : Activity() {
             }
             val tag = if (d.displayId == Display.DEFAULT_DISPLAY) "MAIN" else "REAR"
             container.addView(infoLine(
-                "[$tag id=${d.displayId}] ${d.widthPx}x${d.heightPx} @${d.densityDpi}dpi ($stateLabel) — ${d.name}",
+                "[$tag id=${d.displayId}] ${d.widthPx}x${d.heightPx} @${d.densityDpi}dpi ($stateLabel)",
                 if (d.displayId == rear?.displayId) theme.accent else theme.textSecondary
             ))
         }
 
-        // 3. Actions
-        container.addView(sectionLabel("ДЕЙСТВИЯ"))
+        val offsetRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        offsetRow1.addView(halfButton("Сверху: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_TOP)}dp", true) {
+            prefs.cycleSafeOffsetDp(RearPrefs.EDGE_TOP)
+            render()
+        })
+        offsetRow1.addView(halfButton("Снизу: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_BOTTOM)}dp", false) {
+            prefs.cycleSafeOffsetDp(RearPrefs.EDGE_BOTTOM)
+            render()
+        })
+        container.addView(offsetRow1)
+
+        val offsetRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        offsetRow2.addView(halfButton("Слева: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_LEFT)}dp", true) {
+            prefs.cycleSafeOffsetDp(RearPrefs.EDGE_LEFT)
+            render()
+        })
+        offsetRow2.addView(halfButton("Справа: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_RIGHT)}dp", false) {
+            prefs.cycleSafeOffsetDp(RearPrefs.EDGE_RIGHT)
+            render()
+        })
+        container.addView(offsetRow2)
+
+        // 4. Launch actions
+        container.addView(sectionLabel("ЗАПУСК"))
         val targetDisplayId = rear?.displayId ?: 1
-        container.addView(actionButton("[ Запустить RearActivity на displayId=$targetDisplayId ]") {
+        container.addView(actionButton("[ Вывести на 2-й экран (displayId=$targetDisplayId) ]") {
             if (!RearDisplayHelper.hasShizukuPermission()) {
                 Toast.makeText(this, "Сначала запустите Shizuku и выдайте разрешение", Toast.LENGTH_SHORT).show()
                 return@actionButton
@@ -171,18 +254,19 @@ class MainActivity : Activity() {
             }
         })
 
-        container.addView(actionButton("[ Предпросмотр RearActivity на основном экране ]") {
+        container.addView(actionButton("[ Предпросмотр на основном экране ]") {
             startActivity(Intent(this, RearActivity::class.java).apply {
                 putExtra(ThemeManager.EXTRA_THEME, theme.id.id)
             })
         })
 
-        // 4. Theme switcher
+        // 5. Theme switcher
         container.addView(sectionLabel("ТЕМА ОФОРМЛЕНИЯ"))
         ThemeId.entries.forEach { id ->
             val mark = if (id == theme.id) "● " else "  "
             container.addView(actionButton("$mark${id.label}") {
-                setThemeId(id)
+                prefs.setThemeId(id)
+                render()
             })
         }
     }
@@ -223,11 +307,28 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
+    private fun halfButton(label: String, addEndMargin: Boolean, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11.5f
+            text = label
+            gravity = Gravity.CENTER
+            minHeight = dp(40)
+            isFocusable = true
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = ThemeManager.chipDrawable(theme, resources.displayMetrics.density)
+            setTextColor(theme.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                topMargin = dp(6)
+                if (addEndMargin) marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
-        private const val PREFS_NAME = "neitl_rear_prefs"
-        private const val KEY_THEME = "theme_id"
         private const val REQ_SHIZUKU = 1001
+        private const val REQ_CALENDAR = 1002
     }
 }
