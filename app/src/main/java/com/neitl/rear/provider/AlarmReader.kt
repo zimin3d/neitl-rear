@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.provider.AlarmClock
+import android.provider.Settings
 import com.neitl.rear.display.RearDisplayHelper
 import rikka.shizuku.Shizuku
 import java.io.ByteArrayOutputStream
@@ -21,6 +22,7 @@ data class AlarmEntry(
 object AlarmReader {
 
     private const val MAX_DUMP_BYTES = 512 * 1024
+    private const val DESKCLOCK_PKG = "com.android.deskclock"
 
     /**
      * System/vendor packages that abuse AlarmManager.setAlarmClock() as a Doze-bypass
@@ -36,6 +38,16 @@ object AlarmReader {
         "android"
     )
 
+    /**
+     * Pre-notification tags scheduled by Xiaomi DeskClock 60m (`ALARM_ARRIVING`) and
+     * 15m (`ALARM_ARRIVING_TRANSPARENT`) BEFORE the real alarm (`ALARM_ALERT`).
+     */
+    private val IGNORED_TAG_MARKERS = listOf(
+        "ALARM_ARRIVING",
+        "PRE_ALARM",
+        "UPCOMING_ALARM"
+    )
+
     private val ALARM_CLOCK_TRIGGER_REGEX =
         Regex("AlarmClockInfo\\{[^}]*triggerTime=(\\d{10,16})[^}]*\\}", RegexOption.IGNORE_CASE)
     private val DUMPSYS_NEXT_ALARM_REGEX =
@@ -45,8 +57,8 @@ object AlarmReader {
      * Matches Android 13+/HyperOS 3 `dumpsys alarm` blocks:
      * ```
      * Alarm clock:
-     *   triggerTime=2026-12-27 05:50:00.000
-     *   showIntent=PendingIntent{391c473: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
+     *   triggerTime=2026-12-27 06:50:00.000
+     *   showIntent=PendingIntent{f08bc1d: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
      * ```
      */
     private val HYPEROS_ALARM_BLOCK_REGEX = Regex(
@@ -56,40 +68,87 @@ object AlarmReader {
     private val PENDING_INTENT_RECORD_REGEX = Regex(
         """PendingIntentRecord\{[0-9a-fA-F]+\s+([A-Za-z0-9_.]+)\s+([A-Za-z]+)\}"""
     )
+    private val TAG_LINE_REGEX = Regex("""tag=([^\r\n]+)""")
 
-    internal fun isLikelyRealAlarmClock(packageName: String?, intentType: String? = null): Boolean {
+    internal fun isLikelyRealAlarmClock(
+        packageName: String?,
+        intentType: String? = null,
+        alarmTag: String? = null
+    ): Boolean {
         if (!packageName.isNullOrBlank() && packageName in IGNORED_NON_CLOCK_PACKAGES) {
             return false
         }
-        // Real user alarm clocks open an Activity UI (`startActivity`); background services/broadcasts are Doze workarounds
         if (!intentType.isNullOrBlank() &&
             !intentType.equals("startActivity", ignoreCase = true)
         ) {
             return false
         }
+        if (!alarmTag.isNullOrBlank()) {
+            val upper = alarmTag.uppercase(Locale.US)
+            if (IGNORED_TAG_MARKERS.any { upper.contains(it) }) {
+                return false
+            }
+        }
         return true
     }
 
     /**
-     * Fast main-thread safe read of the next scheduled real system alarm clock.
-     * Filters out MIUI/HyperOS system apps (like com.miui.securitycenter) that abuse setAlarmClock().
+     * Reads HyperOS/MIUI's authoritative real next alarm timestamp (`next_alarm_clock_long` /
+     * `locked_screen_alarm_status`). Unlike `AlarmManager.nextAlarmClock`, this always reflects
+     * the real ring time (e.g. 06:50 `ALARM_ALERT`) instead of DeskClock's -1h `ALARM_ARRIVING`
+     * notification or `com.miui.securitycenter`'s Doze-bypass timer.
      */
-    fun readNextAlarm(context: Context): AlarmEntry? {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return null
-        val info = try {
-            am.nextAlarmClock
-        } catch (_: Exception) {
-            null
-        } ?: return null
-        if (info.triggerTime <= 0L) return null
-        val pkg = info.showIntent?.creatorPackage
-        if (!isLikelyRealAlarmClock(pkg)) return null
-        return AlarmEntry(triggerMillis = info.triggerTime, sourcePackage = pkg)
+    private fun readHyperOsRealNextAlarmMillis(context: Context, nowMillis: Long): Long? {
+        val cr = context.contentResolver ?: return null
+        val candidates = listOf(
+            runCatching { Settings.Global.getLong(cr, "next_alarm_clock_long", 0L) }.getOrDefault(0L),
+            runCatching { Settings.Secure.getLong(cr, "locked_screen_alarm_status", 0L) }.getOrDefault(0L)
+        )
+        return candidates.firstOrNull { it >= nowMillis - 60_000L }
     }
 
     /**
-     * Reads all discoverable scheduled real alarm clocks (combines AlarmManager.nextAlarmClock
-     * with optional Shizuku `dumpsys alarm` inspection off the main thread).
+     * Fast main-thread safe read of the next scheduled real system alarm clock.
+     */
+    fun readNextAlarm(context: Context, nowMillis: Long = System.currentTimeMillis()): AlarmEntry? {
+        val hyperOsMs = readHyperOsRealNextAlarmMillis(context, nowMillis)
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val info = try {
+            am?.nextAlarmClock
+        } catch (_: Exception) {
+            null
+        }
+        val amPkg = info?.showIntent?.creatorPackage
+        val amMs = info?.triggerTime ?: 0L
+
+        val amEntry = if (amMs >= nowMillis - 60_000L && isLikelyRealAlarmClock(amPkg)) {
+            // On Xiaomi/HyperOS, DeskClock schedules ALARM_ARRIVING (-60m) & ALARM_ARRIVING_TRANSPARENT (-15m)
+            // earlier than the real alarm (`hyperOsMs`). Never report those pre-notifications as the alarm time.
+            if (hyperOsMs != null && (amPkg == DESKCLOCK_PKG || amPkg.isNullOrBlank()) && amMs < hyperOsMs) {
+                null
+            } else {
+                AlarmEntry(triggerMillis = amMs, sourcePackage = amPkg)
+            }
+        } else {
+            null
+        }
+
+        val hyperOsEntry = hyperOsMs?.let {
+            AlarmEntry(triggerMillis = it, sourcePackage = DESKCLOCK_PKG)
+        }
+
+        return when {
+            amEntry != null && hyperOsEntry != null ->
+                if (amEntry.triggerMillis <= hyperOsEntry.triggerMillis) amEntry else hyperOsEntry
+            hyperOsEntry != null -> hyperOsEntry
+            else -> amEntry
+        }
+    }
+
+    /**
+     * Reads all discoverable scheduled real alarm clocks (combines HyperOS authoritative
+     * `next_alarm_clock_long`, `AlarmManager.nextAlarmClock`, and optional Shizuku `dumpsys alarm`
+     * with `ALARM_ARRIVING` pre-alerts filtered out).
      */
     fun readAllAlarms(
         context: Context,
@@ -97,8 +156,12 @@ object AlarmReader {
         allowShizukuDump: Boolean = true
     ): List<AlarmEntry> {
         val results = LinkedHashMap<Long, AlarmEntry>()
-        readNextAlarm(context)?.let { next ->
-            if (next.triggerMillis >= nowMillis - 60_000L) {
+        val hyperOsMs = readHyperOsRealNextAlarmMillis(context, nowMillis)
+        if (hyperOsMs != null) {
+            results[hyperOsMs] = AlarmEntry(triggerMillis = hyperOsMs, sourcePackage = DESKCLOCK_PKG)
+        }
+        readNextAlarm(context, nowMillis)?.let { next ->
+            if (next.triggerMillis >= nowMillis - 60_000L && !results.containsKey(next.triggerMillis)) {
                 results[next.triggerMillis] = next
             }
         }
@@ -106,6 +169,11 @@ object AlarmReader {
             val dump = runBoundedDumpsysAlarm()
             if (!dump.isNullOrEmpty()) {
                 for (entry in parseDumpsysAlarmClocks(dump, nowMillis)) {
+                    // Extra guard: if HyperOS told us the next real DeskClock alarm is `hyperOsMs`,
+                    // ignore any earlier DeskClock pre-notification even if tag format changes.
+                    if (hyperOsMs != null && entry.sourcePackage == DESKCLOCK_PKG && entry.triggerMillis < hyperOsMs) {
+                        continue
+                    }
                     val existing = results[entry.triggerMillis]
                     if (existing == null || (existing.sourcePackage == null && entry.sourcePackage != null)) {
                         results[entry.triggerMillis] = entry
@@ -146,7 +214,7 @@ object AlarmReader {
         if (dumpText.isBlank()) return emptyList()
         val found = LinkedHashMap<Long, AlarmEntry>()
 
-        // 1. Modern Android 13+/HyperOS 3 `Alarm clock:` blocks with formatted timestamp & PendingIntentRecord
+        // 1. Modern Android 13+/HyperOS 3 `Alarm clock:` blocks with formatted timestamp, tag, & PendingIntentRecord
         val fmtMillis = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
             this.timeZone = timeZone
         }
@@ -159,7 +227,13 @@ object AlarmReader {
             val piMatch = PENDING_INTENT_RECORD_REGEX.find(rawIntent)
             val pkg = piMatch?.groupValues?.getOrNull(1)
             val intentType = piMatch?.groupValues?.getOrNull(2)
-            if (!isLikelyRealAlarmClock(pkg, intentType)) return@forEach
+
+            // Look back up to 500 chars before `Alarm clock:` for the enclosing alarm's `tag=...` line
+            val lookbackStart = (m.range.first - 500).coerceAtLeast(0)
+            val prefix = dumpText.substring(lookbackStart, m.range.first)
+            val alarmTag = TAG_LINE_REGEX.findAll(prefix).lastOrNull()?.groupValues?.getOrNull(1)
+
+            if (!isLikelyRealAlarmClock(pkg, intentType, alarmTag)) return@forEach
 
             val parsedMs = try {
                 if (rawTime.contains('.')) fmtMillis.parse(rawTime)?.time else fmtSec.parse(rawTime)?.time
@@ -245,7 +319,7 @@ object AlarmReader {
         if (packageName.isNullOrBlank()) return "Системный будильник"
         return when (packageName) {
             "com.neitl.clock" -> "NEITL Clock"
-            "com.android.deskclock" -> "Часы HyperOS"
+            DESKCLOCK_PKG -> "Часы HyperOS"
             "com.google.android.deskclock" -> "Google Часы"
             else -> packageName.substringAfterLast('.')
         }

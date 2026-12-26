@@ -158,28 +158,38 @@ class RearDisplayHelperTest {
     }
 
     @Test
-    fun parsesHyperOsAlarmsAndFiltersSecurityCenterFakeAlarms() {
+    fun parsesHyperOsAlarmsAndFiltersSecurityCenterAndPreArrivingAlerts() {
         val tz = java.util.TimeZone.getTimeZone("Europe/Moscow")
         val nowMs = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
             .apply { timeZone = tz }
             .parse("2026-12-26 21:38:00")!!.time
 
         val dump = """
-            Alarm clock:
-              triggerTime=2026-12-26 21:49:14.836
-              showIntent=PendingIntent{bca39ed: PendingIntentRecord{d0f1022 com.miui.securitycenter startService}}
-            Alarm clock:
-              triggerTime=2026-12-27 05:50:00.000
-              showIntent=PendingIntent{391c473: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
-            Alarm clock:
-              triggerTime=2026-12-27 06:35:00.000
-              showIntent=PendingIntent{7e4565: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
+            RTC_WAKEUP #10: Alarm{abc com.miui.securitycenter}
+              tag=*walarm*:com.miui.securitycenter.CHECK
+              Alarm clock:
+                triggerTime=2026-12-26 21:49:14.836
+                showIntent=PendingIntent{bca39ed: PendingIntentRecord{d0f1022 com.miui.securitycenter startService}}
+            RTC_WAKEUP #55: Alarm{de69e34 com.android.deskclock}
+              tag=*walarm*:com.android.deskclock.ALARM_ARRIVING
+              Alarm clock:
+                triggerTime=2026-12-27 05:50:00.000
+                showIntent=PendingIntent{391c473: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
+            RTC_WAKEUP #58: Alarm{78641d2 com.android.deskclock}
+              tag=*walarm*:com.android.deskclock.ALARM_ARRIVING_TRANSPARENT
+              Alarm clock:
+                triggerTime=2026-12-27 06:35:00.000
+                showIntent=PendingIntent{7e4565: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
+            RTC_WAKEUP #64: Alarm{7a036b3 com.android.deskclock}
+              tag=*walarm*:com.android.deskclock.ALARM_ALERT
+              Alarm clock:
+                triggerTime=2026-12-27 06:50:00.000
+                showIntent=PendingIntent{f08bc1d: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
         """.trimIndent()
 
         val alarms = AlarmReader.parseDumpsysAlarmClocks(dump, nowMs, tz)
-        assertEquals(2, alarms.size)
+        assertEquals(1, alarms.size)
         assertEquals("com.android.deskclock", alarms[0].sourcePackage)
-        assertEquals("05:50", AlarmReader.formatAlarmTime(alarms[0].triggerMillis, timeZone = tz))
-        assertEquals("06:35", AlarmReader.formatAlarmTime(alarms[1].triggerMillis, timeZone = tz))
+        assertEquals("06:50", AlarmReader.formatAlarmTime(alarms[0].triggerMillis, timeZone = tz))
     }
 }
