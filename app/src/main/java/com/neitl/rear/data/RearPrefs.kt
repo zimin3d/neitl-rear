@@ -49,11 +49,18 @@ class RearPrefs(private val sp: SharedPreferences) {
         sp.edit().putBoolean(KEY_AUTO_KEEP, enabled).apply()
     }
 
+    fun getLastKeeperLog(): String = sp.getString(KEY_KEEPER_LOG, "ожидание пробуждения 2-го экрана") ?: ""
+
+    fun setLastKeeperLog(status: String) {
+        sp.edit().putString(KEY_KEEPER_LOG, status).apply()
+    }
+
     companion object {
         const val PREFS_NAME = "neitl_rear_prefs"
         private const val KEY_THEME = "theme_id"
         private const val KEY_TAB = "active_tab"
         private const val KEY_AUTO_KEEP = "auto_keep_on_rear"
+        private const val KEY_KEEPER_LOG = "last_keeper_log"
 
         const val EDGE_TOP = "top"
         const val EDGE_BOTTOM = "bottom"

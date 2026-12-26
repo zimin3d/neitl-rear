@@ -31,7 +31,10 @@ class RearDisplayHelperTest {
         )
         val noAnim = RearDisplayHelper.buildStartActivityNoAnimArgs(1, "com.neitl.rear/com.neitl.rear.ui.RearActivity")
         assertArrayEquals(
-            arrayOf("am", "start", "--activity-no-animation", "--display", "1", "-n", "com.neitl.rear/com.neitl.rear.ui.RearActivity"),
+            arrayOf(
+                "am", "start", "--activity-no-animation", "-f", "0x10020000",
+                "--display", "1", "-n", "com.neitl.rear/com.neitl.rear.ui.RearActivity"
+            ),
             noAnim
         )
     }

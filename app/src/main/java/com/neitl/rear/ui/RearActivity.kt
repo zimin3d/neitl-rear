@@ -254,6 +254,9 @@ class RearActivity : Activity() {
     override fun onResume() {
         super.onResume()
         applyImmersiveIfSecondaryDisplay()
+        if (isSecondaryDisplay()) {
+            notifyKeeperVisibility(true)
+        }
         registerMediaListeners()
         reloadThemeAndRender()
         if (!receiverRegistered) {
@@ -270,6 +273,9 @@ class RearActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        if (isSecondaryDisplay()) {
+            notifyKeeperVisibility(false)
+        }
         unregisterMediaListeners()
         if (receiverRegistered) {
             try {
@@ -277,6 +283,27 @@ class RearActivity : Activity() {
             } catch (_: Exception) {
             }
             receiverRegistered = false
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (isSecondaryDisplay()) {
+            // Keep screensaver active on the rear display instead of closing on accidental back swipe
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
+    private fun notifyKeeperVisibility(visible: Boolean) {
+        try {
+            sendBroadcast(
+                Intent(RearKeeperService.ACTION_REAR_VISIBILITY)
+                    .setPackage(packageName)
+                    .putExtra(RearKeeperService.EXTRA_VISIBLE, visible)
+            )
+        } catch (_: Throwable) {
         }
     }
 
@@ -476,11 +503,12 @@ class RearActivity : Activity() {
     private fun renderTabBar() {
         tabRow.removeAllViews()
         val density = resources.displayMetrics.density
-        RearTab.entries.forEach { tab ->
+        val tabs = RearTab.entries
+        tabs.forEachIndexed { idx, tab ->
             val selected = tab == activeTab
             val chip = TextView(this).apply {
                 typeface = Typeface.MONOSPACE
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
                 includeFontPadding = false
                 maxLines = 1
                 isSingleLine = true
@@ -500,29 +528,12 @@ class RearActivity : Activity() {
                 }
                 setTextColor(if (selected) theme.accent else theme.textSecondary)
                 layoutParams = LinearLayout.LayoutParams(0, dp(26), 1f).apply {
-                    marginEnd = dp(3)
+                    if (idx < tabs.lastIndex) marginEnd = dp(3)
                 }
                 setOnClickListener { switchTab(tab) }
             }
             tabRow.addView(chip)
         }
-
-        val btnClose = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
-            includeFontPadding = false
-            text = "×"
-            gravity = Gravity.CENTER
-            isFocusable = true
-            background = ThemeManager.chipDrawable(theme, density)
-            setTextColor(theme.textMuted)
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
-            setOnClickListener {
-                sendBroadcast(Intent(RearKeeperService.ACTION_USER_DISMISSED).setPackage(packageName))
-                finish()
-            }
-        }
-        tabRow.addView(btnClose)
     }
 
     // -------------------------------------------------------------------------

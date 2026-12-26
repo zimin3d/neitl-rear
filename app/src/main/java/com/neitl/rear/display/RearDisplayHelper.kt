@@ -120,11 +120,36 @@ object RearDisplayHelper {
             "am",
             "start",
             "--activity-no-animation",
+            "-f",
+            "0x10020000",
             "--display",
             displayId.toString(),
             "-n",
             clean
         )
+    }
+
+    fun isCameraForegroundViaShizuku(): Boolean {
+        if (!hasShizukuPermission()) return false
+        return try {
+            val method = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            ).apply { isAccessible = true }
+            val proc = method.invoke(
+                null,
+                arrayOf("sh", "-c", "dumpsys activity activities | grep -m1 topResumedActivity"),
+                null,
+                null
+            ) as Process
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
+            proc.waitFor()
+            out.contains("com.android.camera")
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun launchOnDisplayViaShizuku(

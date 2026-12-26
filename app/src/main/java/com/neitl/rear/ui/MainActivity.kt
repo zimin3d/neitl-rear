@@ -38,7 +38,6 @@ class MainActivity : Activity() {
     private lateinit var theme: ThemePalette
     private lateinit var rootScroll: ScrollView
     private lateinit var container: LinearLayout
-    private var activePresentation: RearPresentation? = null
     private var updateStatusText: String = "Текущая версия: v${BuildConfig.VERSION_NAME}"
     private var updateStatusColor: Int = 0
     private var availableRelease: ReleaseInfo? = null
@@ -102,17 +101,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        dismissPresentation()
         Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
         bgExecutor.shutdownNow()
-    }
-
-    private fun dismissPresentation() {
-        try {
-            activePresentation?.dismiss()
-        } catch (_: Exception) {
-        }
-        activePresentation = null
     }
 
     override fun onRequestPermissionsResult(
@@ -294,114 +284,83 @@ class MainActivity : Activity() {
         })
         container.addView(offsetRow2)
 
-        // 4. Launch actions (Native first — no Shizuku needed!)
-        container.addView(sectionLabel("ЗАПУСК НА 2-М ЭКРАНЕ (БЕЗ SHIZUKU)"))
+        // 4. Preview & Shizuku Auto-Show on Rear Display
         val targetDisplayId = rear?.displayId ?: 1
+        container.addView(sectionLabel("ЗАПУСК И АВТОПОКАЗ НА 2-М ЭКРАНЕ"))
 
-        container.addView(actionButton("[ 1. Нативный запуск Activity (displayId=$targetDisplayId) ]") {
-            val res = RearDisplayHelper.launchViaActivityOptions(this, targetDisplayId, theme.id.id)
-            res.fold(
-                onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
-                onFailure = { err -> Toast.makeText(this, "HyperOS заблокировала: ${err.message}", Toast.LENGTH_LONG).show() }
-            )
-        })
+        if (!RearDisplayHelper.isShizukuAvailable()) {
+            container.addView(infoLine("● Shizuku не запущен — запустите Shizuku для работы на 2-м экране", theme.warn))
+        } else if (!RearDisplayHelper.hasShizukuPermission()) {
+            container.addView(infoLine("● Shizuku запущен, требуется выдать доступ", theme.warn))
+            container.addView(actionButton("[ Выдать доступ в Shizuku ]") {
+                try {
+                    Shizuku.requestPermission(REQ_SHIZUKU)
+                } catch (_: Throwable) {
+                }
+            })
+        } else {
+            val autoOn = prefs.isAutoKeepOnRear()
+            if (autoOn && !RearKeeperService.isRunning) {
+                try {
+                    RearKeeperService.start(this, showNow = false)
+                } catch (_: Throwable) {
+                }
+            }
+            val srvState = if (RearKeeperService.isRunning) "активна" else "остановлена"
+            container.addView(infoLine(
+                if (autoOn) "● Автопоказ при блокировке / тапе: ВКЛ ($srvState)"
+                else "● Автопоказ при блокировке / тапе: ВЫКЛ",
+                if (autoOn) theme.accent else theme.textMuted
+            ))
+            container.addView(infoLine("  Лог: ${prefs.getLastKeeperLog()}", theme.textSecondary))
 
-        val presActive = activePresentation?.isShowing == true
-        container.addView(actionButton(
-            if (presActive) "[ 2. Скрыть нативный Presentation ]"
-            else "[ 2. Показать нативный Presentation (displayId=$targetDisplayId) ]"
-        ) {
-            if (presActive) {
-                dismissPresentation()
+            container.addView(actionButton("[ Показать сейчас на 2-м экране (displayId=$targetDisplayId) ]") {
+                if (prefs.isAutoKeepOnRear()) {
+                    try {
+                        RearKeeperService.start(this, showNow = true)
+                        Toast.makeText(this, "Запускаю на displayId=$targetDisplayId...", Toast.LENGTH_SHORT).show()
+                        return@actionButton
+                    } catch (_: Throwable) {
+                    }
+                }
+                val comp = "$packageName/${RearActivity::class.java.name}"
+                bgExecutor.execute {
+                    val res = RearDisplayHelper.launchOnDisplayViaShizuku(
+                        displayId = targetDisplayId,
+                        component = comp,
+                        wakeDisplay = true,
+                        noAnimation = true
+                    )
+                    runOnUiThread {
+                        res.fold(
+                            onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+                            onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
+                        )
+                    }
+                }
+            })
+            container.addView(actionButton(
+                if (autoOn) "[ Выключить автопоказ на 2-м экране ]"
+                else "[ Включить автопоказ при блокировке / тапе ]"
+            ) {
+                val next = !autoOn
+                prefs.setAutoKeepOnRear(next)
+                if (next) {
+                    RearKeeperService.start(this, showNow = false)
+                    Toast.makeText(this, "Автопоказ включён", Toast.LENGTH_SHORT).show()
+                } else {
+                    RearKeeperService.stop(this)
+                    Toast.makeText(this, "Автопоказ остановлен", Toast.LENGTH_SHORT).show()
+                }
                 render()
-                return@actionButton
-            }
-            val rearDisplay = RearDisplayHelper.findRearDisplayObject(this, rear?.displayId)
-            if (rearDisplay == null) {
-                Toast.makeText(this, "Второй дисплей не найден в DisplayManager", Toast.LENGTH_LONG).show()
-                return@actionButton
-            }
-            try {
-                dismissPresentation()
-                val pres = RearPresentation(this, rearDisplay, theme, prefs)
-                pres.show()
-                activePresentation = pres
-                Toast.makeText(this, "Presentation показан на displayId=${rearDisplay.displayId}", Toast.LENGTH_SHORT).show()
-                render()
-            } catch (t: Throwable) {
-                Toast.makeText(this, "Presentation ошибка: ${t.message}", Toast.LENGTH_LONG).show()
-            }
-        })
+            })
+        }
 
         container.addView(actionButton("[ Предпросмотр на основном экране ]") {
             startActivity(Intent(this, RearActivity::class.java).apply {
                 putExtra(ThemeManager.EXTRA_THEME, theme.id.id)
             })
         })
-
-        // Shizuku mode & automatic lockscreen keeper
-        if (RearDisplayHelper.isShizukuAvailable()) {
-            container.addView(sectionLabel("SHIZUKU И АВТОПОКАЗ ПРИ БЛОКИРОВКЕ"))
-            if (!RearDisplayHelper.hasShizukuPermission()) {
-                container.addView(actionButton("[ Выдать доступ в Shizuku ]") {
-                    try {
-                        Shizuku.requestPermission(REQ_SHIZUKU)
-                    } catch (_: Throwable) {
-                    }
-                })
-            } else {
-                val autoOn = prefs.isAutoKeepOnRear()
-                if (autoOn) {
-                    try {
-                        RearKeeperService.start(this, showNow = false)
-                    } catch (_: Throwable) {
-                    }
-                }
-                container.addView(infoLine(
-                    if (autoOn) "● Автопоказ при блокировке / тапе: ВКЛ"
-                    else "● Автопоказ при блокировке / тапе: ВЫКЛ",
-                    if (autoOn) theme.accent else theme.textMuted
-                ))
-                container.addView(actionButton(
-                    if (autoOn) "[ Выключить автопоказ на 2-м экране ]"
-                    else "[ Включить автопоказ при блокировке / тапе ]"
-                ) {
-                    val next = !autoOn
-                    prefs.setAutoKeepOnRear(next)
-                    if (next) {
-                        RearKeeperService.start(this, showNow = false)
-                        Toast.makeText(this, "Автопоказ включён (работает при пробуждении 2-го экрана)", Toast.LENGTH_SHORT).show()
-                    } else {
-                        RearKeeperService.stop(this)
-                        Toast.makeText(this, "Автопоказ остановлен", Toast.LENGTH_SHORT).show()
-                    }
-                    render()
-                })
-                container.addView(actionButton("[ Показать сейчас на 2-м экране (displayId=$targetDisplayId) ]") {
-                    if (prefs.isAutoKeepOnRear()) {
-                        try {
-                            RearKeeperService.start(this, showNow = false)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                    val comp = "$packageName/${RearActivity::class.java.name}"
-                    bgExecutor.execute {
-                        val res = RearDisplayHelper.launchOnDisplayViaShizuku(
-                            displayId = targetDisplayId,
-                            component = comp,
-                            wakeDisplay = true,
-                            noAnimation = true
-                        )
-                        runOnUiThread {
-                            res.fold(
-                                onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
-                                onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
-                            )
-                        }
-                    }
-                })
-            }
-        }
 
         // 5. Updates (GitHub Releases with SHA-256 cert pinning)
         container.addView(sectionLabel("ОБНОВЛЕНИЯ (GITHUB)"))
