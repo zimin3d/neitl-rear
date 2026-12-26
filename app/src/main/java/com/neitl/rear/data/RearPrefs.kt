@@ -5,8 +5,9 @@ import android.content.SharedPreferences
 import com.neitl.rear.ui.ThemeId
 
 enum class RearTab(val id: String, val shortLabel: String) {
-    OVERVIEW("overview", "ОБЗОР"),
-    CALENDAR("calendar", "КАЛЕНД"),
+    OVERVIEW("overview", "ОБЗ"),
+    MUSIC("music", "МУЗ"),
+    CALENDAR("calendar", "КАЛ"),
     ALARMS("alarms", "БУД");
 
     companion object {

@@ -124,6 +124,15 @@ object RearDisplayHelper {
                 Array<String>::class.java,
                 String::class.java
             ).apply { isAccessible = true }
+            // Wake the secondary rear display before launching activity on it
+            if (displayId != Display.DEFAULT_DISPLAY) {
+                try {
+                    val wakeArgs = arrayOf("input", "-d", displayId.toString(), "keyevent", "KEYCODE_WAKEUP")
+                    val wakeProc = method.invoke(null, wakeArgs, null, null) as Process
+                    wakeProc.waitFor()
+                } catch (_: Throwable) {
+                }
+            }
             val proc = method.invoke(null, args, null, null) as Process
             val out = proc.inputStream.bufferedReader().use { it.readText().trim() }
             val err = proc.errorStream.bufferedReader().use { it.readText().trim() }

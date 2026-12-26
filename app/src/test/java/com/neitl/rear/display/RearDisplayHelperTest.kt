@@ -1,6 +1,8 @@
 package com.neitl.rear.display
 
 import android.view.Display
+import com.neitl.rear.data.RearTab
+import com.neitl.rear.provider.MediaControllerHelper
 import com.neitl.rear.ui.ThemeId
 import com.neitl.rear.ui.ThemeManager
 import org.junit.Assert.assertArrayEquals
@@ -46,5 +48,16 @@ class RearDisplayHelperTest {
             assertEquals(id, pal.id)
             assertEquals(id == ThemeId.PAPER, pal.isLight)
         }
+    }
+
+    @Test
+    fun includesMusicTabAndFormatsMediaHelpers() {
+        assertEquals(4, RearTab.entries.size)
+        assertEquals(RearTab.MUSIC, RearTab.fromId("music"))
+        assertEquals("Яндекс Музыка", MediaControllerHelper.friendlyPlayerName("ru.yandex.music"))
+        assertEquals("VK Музыка", MediaControllerHelper.friendlyPlayerName("com.uma.musicvk"))
+        assertEquals("Spotify", MediaControllerHelper.friendlyPlayerName("com.spotify.music"))
+        assertEquals("2:53", MediaControllerHelper.formatDuration(173_000L))
+        assertEquals("1:05:09", MediaControllerHelper.formatDuration(3_909_000L))
     }
 }

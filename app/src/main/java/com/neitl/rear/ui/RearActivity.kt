@@ -10,10 +10,18 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -27,6 +35,8 @@ import com.neitl.rear.provider.AlarmEntry
 import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.CalendarEvent
 import com.neitl.rear.provider.CalendarReader
+import com.neitl.rear.provider.MediaControllerHelper
+import com.neitl.rear.provider.NowPlayingInfo
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -60,7 +70,13 @@ class RearActivity : Activity() {
     private var upcomingEvents: List<CalendarEvent> = emptyList()
     private var monthEvents: List<CalendarEvent> = emptyList()
     private var alarms: List<AlarmEntry> = emptyList()
+    private var nowPlaying: NowPlayingInfo? = null
+    private var volumePercent: Int = 0
     private var receiverRegistered = false
+    private var mediaSessionManager: MediaSessionManager? = null
+    private var trackedController: MediaController? = null
+    private var sessionsListenerRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var insetLeft = 0
     private var insetTop = 0
     private var insetRight = 0
@@ -69,6 +85,38 @@ class RearActivity : Activity() {
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             reloadDataAndRender()
+        }
+    }
+
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            refreshMediaStateAndRender()
+        }
+
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            refreshMediaStateAndRender()
+        }
+
+        override fun onSessionDestroyed() {
+            rebindMediaController()
+            refreshMediaStateAndRender()
+        }
+    }
+
+    private val activeSessionsListener = MediaSessionManager.OnActiveSessionsChangedListener {
+        rebindMediaController()
+        refreshMediaStateAndRender()
+    }
+
+    private val mediaProgressTicker = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            if (activeTab == RearTab.MUSIC && nowPlaying?.isPlaying == true) {
+                nowPlaying = MediaControllerHelper.readNowPlaying(this@RearActivity)
+                volumePercent = MediaControllerHelper.getVolumePercent(this@RearActivity)
+                renderUI()
+                mainHandler.postDelayed(this, 1000L)
+            }
         }
     }
 
@@ -145,6 +193,7 @@ class RearActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        registerMediaListeners()
         reloadThemeAndRender()
         if (!receiverRegistered) {
             val filter = IntentFilter().apply {
@@ -160,6 +209,7 @@ class RearActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        unregisterMediaListeners()
         if (receiverRegistered) {
             try {
                 unregisterReceiver(systemReceiver)
@@ -171,6 +221,7 @@ class RearActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        unregisterMediaListeners()
         bgExecutor.shutdownNow()
     }
 
@@ -211,6 +262,9 @@ class RearActivity : Activity() {
         if (bgExecutor.isShutdown) return
         val y = viewYear
         val m = viewMonth
+        nowPlaying = MediaControllerHelper.readNowPlaying(this)
+        volumePercent = MediaControllerHelper.getVolumePercent(this)
+        scheduleMediaTickerIfNeeded()
         bgExecutor.execute {
             val now = System.currentTimeMillis()
             val up = CalendarReader.getUpcomingEvents(this, now, daysAhead = 14, limit = 8)
@@ -226,10 +280,78 @@ class RearActivity : Activity() {
         }
     }
 
+    private fun registerMediaListeners() {
+        if (!MediaControllerHelper.hasNotificationAccess(this)) return
+        try {
+            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+            mediaSessionManager = msm
+            if (!sessionsListenerRegistered) {
+                msm.addOnActiveSessionsChangedListener(
+                    activeSessionsListener,
+                    MediaControllerHelper.listenerComponent(this),
+                    mainHandler
+                )
+                sessionsListenerRegistered = true
+            }
+            rebindMediaController()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun rebindMediaController() {
+        try {
+            trackedController?.unregisterCallback(mediaCallback)
+        } catch (_: Throwable) {
+        }
+        trackedController = null
+        val primary = MediaControllerHelper.pickPrimaryController(MediaControllerHelper.getActiveControllers(this))
+        if (primary != null) {
+            try {
+                primary.registerCallback(mediaCallback, mainHandler)
+                trackedController = primary
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun unregisterMediaListeners() {
+        mainHandler.removeCallbacks(mediaProgressTicker)
+        try {
+            trackedController?.unregisterCallback(mediaCallback)
+        } catch (_: Throwable) {
+        }
+        trackedController = null
+        if (sessionsListenerRegistered) {
+            try {
+                mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener)
+            } catch (_: Throwable) {
+            }
+            sessionsListenerRegistered = false
+        }
+    }
+
+    private fun refreshMediaStateAndRender() {
+        if (isFinishing || isDestroyed) return
+        nowPlaying = MediaControllerHelper.readNowPlaying(this)
+        volumePercent = MediaControllerHelper.getVolumePercent(this)
+        scheduleMediaTickerIfNeeded()
+        renderUI()
+    }
+
+    private fun scheduleMediaTickerIfNeeded() {
+        mainHandler.removeCallbacks(mediaProgressTicker)
+        if (activeTab == RearTab.MUSIC && nowPlaying?.isPlaying == true) {
+            mainHandler.postDelayed(mediaProgressTicker, 1000L)
+        }
+    }
+
     private fun switchTab(tab: RearTab) {
         activeTab = tab
         prefs.setActiveTab(tab)
         contentScroll.scrollTo(0, 0)
+        nowPlaying = MediaControllerHelper.readNowPlaying(this)
+        volumePercent = MediaControllerHelper.getVolumePercent(this)
+        scheduleMediaTickerIfNeeded()
         renderUI()
     }
 
@@ -238,6 +360,7 @@ class RearActivity : Activity() {
         contentBox.removeAllViews()
         when (activeTab) {
             RearTab.OVERVIEW -> renderOverview()
+            RearTab.MUSIC -> renderMusic()
             RearTab.CALENDAR -> renderCalendar()
             RearTab.ALARMS -> renderAlarms()
         }
@@ -250,16 +373,18 @@ class RearActivity : Activity() {
             val selected = tab == activeTab
             val chip = TextView(this).apply {
                 typeface = Typeface.MONOSPACE
-                textSize = 10.5f
+                textSize = 9.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 text = if (selected) "[${tab.shortLabel}]" else tab.shortLabel
                 gravity = Gravity.CENTER
-                minHeight = dp(32)
+                minHeight = dp(30)
                 isFocusable = true
-                setPadding(dp(6), dp(4), dp(6), dp(4))
+                setPadding(dp(3), dp(3), dp(3), dp(3))
                 background = ThemeManager.chipDrawable(theme, density)
                 setTextColor(if (selected) theme.accent else theme.textSecondary)
-                layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply {
-                    marginEnd = dp(4)
+                layoutParams = LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+                    marginEnd = dp(3)
                 }
                 setOnClickListener { switchTab(tab) }
             }
@@ -271,12 +396,12 @@ class RearActivity : Activity() {
             textSize = 12f
             text = "×"
             gravity = Gravity.CENTER
-            minWidth = dp(32)
-            minHeight = dp(32)
+            minWidth = dp(28)
+            minHeight = dp(30)
             isFocusable = true
             background = ThemeManager.chipDrawable(theme, density)
             setTextColor(theme.textMuted)
-            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(30))
             setOnClickListener { finish() }
         }
         tabRow.addView(btnClose)
@@ -312,6 +437,50 @@ class RearActivity : Activity() {
         headerRow.addView(clockTv)
         headerRow.addView(dateTv)
         contentBox.addView(headerRow)
+
+        // Compact Now Playing Mini-Bar (if music session active)
+        nowPlaying?.let { np ->
+            val musicMini = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = ThemeManager.chipDrawable(theme, density)
+                setPadding(dp(8), dp(6), dp(6), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(6)
+                }
+            }
+            val trackCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { switchTab(RearTab.MUSIC) }
+            }
+            val titleLine = if (np.artist.isNotEmpty()) "${np.title} — ${np.artist}" else np.title
+            trackCol.addView(monoText(
+                (if (np.isPlaying) "♪ " else "⏸ ") + np.sourceName.uppercase(ruLocale),
+                9f,
+                if (np.isPlaying) theme.accent else theme.textMuted,
+                singleLine = true
+            ))
+            trackCol.addView(monoText(titleLine, 11.5f, theme.textPrimary, singleLine = true))
+            musicMini.addView(trackCol)
+
+            musicMini.addView(miniMediaBtn("⏮") {
+                MediaControllerHelper.previous(this)
+                mainHandler.postDelayed({ refreshMediaStateAndRender() }, 250L)
+            })
+            musicMini.addView(miniMediaBtn(if (np.isPlaying) "⏸" else "▶", highlight = np.isPlaying) {
+                MediaControllerHelper.playPause(this)
+                mainHandler.postDelayed({ refreshMediaStateAndRender() }, 250L)
+            })
+            musicMini.addView(miniMediaBtn("⏭") {
+                MediaControllerHelper.next(this)
+                mainHandler.postDelayed({ refreshMediaStateAndRender() }, 250L)
+            })
+            contentBox.addView(musicMini)
+        }
 
         // Next Alarm Card
         val alarmCard = LinearLayout(this).apply {
@@ -378,7 +547,258 @@ class RearActivity : Activity() {
     }
 
     // -------------------------------------------------------------------------
-    // TAB 2: КАЛЕНДАРЬ (Compact Month Grid + Day Events)
+    // TAB 2: МУЗЫКА (Yandex Music / Any MediaSession + Transport + Volume)
+    // -------------------------------------------------------------------------
+    private fun renderMusic() {
+        val density = resources.displayMetrics.density
+        val hasAccess = MediaControllerHelper.hasNotificationAccess(this)
+        val np = nowPlaying
+
+        // Track info card
+        val infoCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ThemeManager.chipDrawable(theme, density)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(6)
+            }
+        }
+
+        if (np?.albumArt != null) {
+            val artView = ImageView(this).apply {
+                setImageBitmap(np.albumArt)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    cornerRadius = 4 * density
+                    setStroke((1 * density).toInt().coerceAtLeast(1), theme.border)
+                }
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            infoCard.addView(artView)
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        if (np != null) {
+            val statusStr = if (np.isPlaying) "ИГРАЕТ" else "ПАУЗА"
+            textCol.addView(monoText(
+                "${np.sourceName.uppercase(ruLocale)} · $statusStr",
+                9.5f,
+                if (np.isPlaying) theme.accent else theme.textMuted,
+                singleLine = true
+            ))
+            textCol.addView(TextView(this).apply {
+                typeface = Typeface.MONOSPACE
+                textSize = 13.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                text = np.title
+                setTextColor(theme.textPrimary)
+                setPadding(0, dp(2), 0, dp(1))
+            })
+            if (np.artist.isNotEmpty()) {
+                textCol.addView(monoText(np.artist, 11f, theme.textSecondary, singleLine = true))
+            }
+        } else if (!hasAccess) {
+            textCol.addView(monoText("НЕТ ДОСТУПА К УВЕДОМЛЕНИЯМ", 10.5f, theme.warn))
+            textCol.addView(monoText("Откройте NEITL Rear на основном экране и выдайте доступ — кнопки ниже уже работают.", 10f, theme.textSecondary))
+        } else {
+            textCol.addView(monoText("ПЛЕЕР НЕ АКТИВЕН", 11.5f, theme.textSecondary))
+            textCol.addView(monoText("Запустите трек в Яндекс Музыке или нажмите ▶", 10f, theme.textMuted))
+        }
+        infoCard.addView(textCol)
+        contentBox.addView(infoCard)
+
+        // Progress bar if track has duration
+        if (np != null && np.durationMs > 0L) {
+            val pct = ((np.positionMs * 1000L) / np.durationMs).toInt().coerceIn(0, 1000)
+            val barTrack = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = GradientDrawable().apply {
+                    cornerRadius = 2 * density
+                    setColor(theme.border)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(4)
+                ).apply {
+                    bottomMargin = dp(2)
+                }
+            }
+            if (pct > 0) {
+                barTrack.addView(View(this).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = 2 * density
+                        setColor(theme.accent)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, pct.toFloat())
+                })
+            }
+            if (pct < 1000) {
+                barTrack.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1000 - pct).toFloat())
+                })
+            }
+            contentBox.addView(barTrack)
+
+            val timeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(6)
+                }
+            }
+            timeRow.addView(monoText(MediaControllerHelper.formatDuration(np.positionMs), 9.5f, theme.textMuted).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            timeRow.addView(monoText(MediaControllerHelper.formatDuration(np.durationMs), 9.5f, theme.textMuted))
+            contentBox.addView(timeRow)
+        }
+
+        // Big transport controls: Prev / Play-Pause / Next
+        val ctrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        ctrlRow.addView(mediaControlBtn("⏮", highlight = false, endMargin = true) {
+            MediaControllerHelper.previous(this)
+            mainHandler.postDelayed({ refreshMediaStateAndRender() }, 250L)
+        })
+        ctrlRow.addView(mediaControlBtn(if (np?.isPlaying == true) "⏸" else "▶", highlight = true, endMargin = true) {
+            MediaControllerHelper.playPause(this)
+            mainHandler.postDelayed({ refreshMediaStateAndRender() }, 250L)
+        })
+        ctrlRow.addView(mediaControlBtn("⏭", highlight = false, endMargin = false) {
+            MediaControllerHelper.next(this)
+            mainHandler.postDelayed({ refreshMediaStateAndRender() }, 250L)
+        })
+        contentBox.addView(ctrlRow)
+
+        // Volume row: [-]  ГРОМКОСТЬ XX%  [+]
+        val volRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        volRow.addView(TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 15f
+            text = "−"
+            gravity = Gravity.CENTER
+            minWidth = dp(42)
+            minHeight = dp(34)
+            isFocusable = true
+            background = ThemeManager.chipDrawable(theme, density)
+            setTextColor(theme.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(34))
+            setOnClickListener {
+                volumePercent = MediaControllerHelper.adjustVolume(this@RearActivity, -1)
+                renderUI()
+            }
+        })
+        volRow.addView(TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            text = "ГРОМКОСТЬ ${volumePercent}%"
+            gravity = Gravity.CENTER
+            setTextColor(theme.textSecondary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        volRow.addView(TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 15f
+            text = "+"
+            gravity = Gravity.CENTER
+            minWidth = dp(42)
+            minHeight = dp(34)
+            isFocusable = true
+            background = ThemeManager.chipDrawable(theme, density)
+            setTextColor(theme.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(34))
+            setOnClickListener {
+                volumePercent = MediaControllerHelper.adjustVolume(this@RearActivity, +1)
+                renderUI()
+            }
+        })
+        contentBox.addView(volRow)
+
+        if (!hasAccess) {
+            contentBox.addView(smallButton("[ Выдать доступ к уведомлениям ]") {
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Throwable) {
+                }
+            })
+        }
+    }
+
+    private fun mediaControlBtn(label: String, highlight: Boolean, endMargin: Boolean, onClick: () -> Unit): TextView {
+        val density = resources.displayMetrics.density
+        return TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 18f
+            text = label
+            gravity = Gravity.CENTER
+            minHeight = dp(44)
+            isFocusable = true
+            background = if (highlight) {
+                GradientDrawable().apply {
+                    setColor(theme.pressed)
+                    setStroke((1.5f * density).toInt().coerceAtLeast(1), theme.accent)
+                    cornerRadius = 4 * density
+                }
+            } else {
+                ThemeManager.chipDrawable(theme, density)
+            }
+            setTextColor(if (highlight) theme.accent else theme.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                if (endMargin) marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun miniMediaBtn(label: String, highlight: Boolean = false, onClick: () -> Unit): TextView {
+        val density = resources.displayMetrics.density
+        return TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+            text = label
+            gravity = Gravity.CENTER
+            minWidth = dp(30)
+            minHeight = dp(30)
+            isFocusable = true
+            background = ThemeManager.chipDrawable(theme, density)
+            setTextColor(if (highlight) theme.accent else theme.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+                marginStart = dp(4)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TAB 3: КАЛЕНДАРЬ (Compact Month Grid + Day Events)
     // -------------------------------------------------------------------------
     private fun renderCalendar() {
         if (!CalendarReader.hasPermission(this)) {

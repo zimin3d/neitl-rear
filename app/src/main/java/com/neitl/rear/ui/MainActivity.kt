@@ -19,6 +19,7 @@ import com.neitl.rear.data.RearPrefs
 import com.neitl.rear.display.RearDisplayHelper
 import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.CalendarReader
+import com.neitl.rear.provider.MediaControllerHelper
 import com.neitl.rear.update.RearUpdater
 import com.neitl.rear.update.ReleaseInfo
 import com.neitl.rear.update.UpdateCheckResult
@@ -136,14 +137,15 @@ class MainActivity : Activity() {
         container.addView(TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
-            text = "Календарь и будильники на 2-м экране Xiaomi 17 Pro"
+            text = "Музыка, календарь и будильники на 2-м экране Xiaomi 17 Pro"
             setTextColor(theme.textSecondary)
             setPadding(0, 0, 0, dp(12))
         })
 
-        // 1. Permissions (Native Overlay + Calendar)
+        // 1. Permissions (Native Overlay + Calendar + Music/Notification Access)
         val overlayGranted = Settings.canDrawOverlays(this)
         val calGranted = CalendarReader.hasPermission(this)
+        val notifGranted = MediaControllerHelper.hasNotificationAccess(this)
 
         container.addView(sectionLabel("РАЗРЕШЕНИЯ (БЕЗ SHIZUKU И БЕЗ ROOT)"))
         container.addView(infoLine(
@@ -180,8 +182,30 @@ class MainActivity : Activity() {
             })
         }
 
-        // 2. Live data summary (Alarms + Calendar)
+        container.addView(infoLine(
+            if (notifGranted) "● Музыка / уведомления: разрешено"
+            else "● Музыка / уведомления: нет доступа",
+            if (notifGranted) theme.accent else theme.warn
+        ))
+        if (!notifGranted) {
+            container.addView(actionButton("[ Разрешить доступ к уведомлениям (Музыка) ]") {
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {
+                }
+            })
+        }
+
+        // 2. Live data summary (Music + Alarms + Calendar)
         container.addView(sectionLabel("ДАННЫЕ ДЛЯ 2-ГО ЭКРАНА"))
+        val nowPlaying = MediaControllerHelper.readNowPlaying(this)
+        if (nowPlaying != null) {
+            val st = if (nowPlaying.isPlaying) "▶" else "⏸"
+            val trk = if (nowPlaying.artist.isNotEmpty()) "${nowPlaying.title} — ${nowPlaying.artist}" else nowPlaying.title
+            container.addView(infoLine("$st ${nowPlaying.sourceName}: $trk", theme.accent))
+        } else {
+            container.addView(infoLine("♪ Музыка: не воспроизводится", theme.textMuted))
+        }
         val nowMs = System.currentTimeMillis()
         val nextAlarm = AlarmReader.readNextAlarm(this)
         if (nextAlarm != null) {
