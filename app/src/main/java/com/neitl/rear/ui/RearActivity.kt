@@ -43,6 +43,7 @@ import com.neitl.rear.provider.CalendarEvent
 import com.neitl.rear.provider.CalendarReader
 import com.neitl.rear.provider.MediaControllerHelper
 import com.neitl.rear.provider.NowPlayingInfo
+import com.neitl.rear.service.RearKeeperService
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -164,6 +165,12 @@ class RearActivity : Activity() {
         viewMonth = nowCal.get(Calendar.MONTH)
         selectedDay = nowCal.get(Calendar.DAY_OF_MONTH)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ThemeManager.applySystemBars(this, theme)
         applyImmersiveIfSecondaryDisplay()
@@ -510,7 +517,10 @@ class RearActivity : Activity() {
             background = ThemeManager.chipDrawable(theme, density)
             setTextColor(theme.textMuted)
             layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
-            setOnClickListener { finish() }
+            setOnClickListener {
+                sendBroadcast(Intent(RearKeeperService.ACTION_USER_DISMISSED).setPackage(packageName))
+                finish()
+            }
         }
         tabRow.addView(btnClose)
     }

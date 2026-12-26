@@ -29,6 +29,11 @@ class RearDisplayHelperTest {
             arrayOf("am", "start", "--display", "1", "-n", "com.neitl.rear/com.neitl.rear.ui.RearActivity"),
             args
         )
+        val noAnim = RearDisplayHelper.buildStartActivityNoAnimArgs(1, "com.neitl.rear/com.neitl.rear.ui.RearActivity")
+        assertArrayEquals(
+            arrayOf("am", "start", "--activity-no-animation", "--display", "1", "-n", "com.neitl.rear/com.neitl.rear.ui.RearActivity"),
+            noAnim
+        )
     }
 
     @Test(expected = IllegalArgumentException::class)

@@ -43,10 +43,17 @@ class RearPrefs(private val sp: SharedPreferences) {
         return next
     }
 
+    fun isAutoKeepOnRear(): Boolean = sp.getBoolean(KEY_AUTO_KEEP, true)
+
+    fun setAutoKeepOnRear(enabled: Boolean) {
+        sp.edit().putBoolean(KEY_AUTO_KEEP, enabled).apply()
+    }
+
     companion object {
         const val PREFS_NAME = "neitl_rear_prefs"
         private const val KEY_THEME = "theme_id"
         private const val KEY_TAB = "active_tab"
+        private const val KEY_AUTO_KEEP = "auto_keep_on_rear"
 
         const val EDGE_TOP = "top"
         const val EDGE_BOTTOM = "bottom"

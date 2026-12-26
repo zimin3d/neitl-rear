@@ -112,12 +112,36 @@ object RearDisplayHelper {
         )
     }
 
-    fun launchOnDisplayViaShizuku(displayId: Int, component: String): Result<String> {
+    internal fun buildStartActivityNoAnimArgs(displayId: Int, component: String): Array<String> {
+        require(displayId >= 0) { "Invalid displayId: $displayId" }
+        val clean = component.trim()
+        require(SAFE_COMPONENT_REGEX.matches(clean)) { "Unsafe component name" }
+        return arrayOf(
+            "am",
+            "start",
+            "--activity-no-animation",
+            "--display",
+            displayId.toString(),
+            "-n",
+            clean
+        )
+    }
+
+    fun launchOnDisplayViaShizuku(
+        displayId: Int,
+        component: String,
+        wakeDisplay: Boolean = true,
+        noAnimation: Boolean = false
+    ): Result<String> {
         if (!hasShizukuPermission()) {
             return Result.failure(IllegalStateException("Нет доступа к Shizuku"))
         }
         return try {
-            val args = buildStartActivityArgs(displayId, component)
+            val args = if (noAnimation) {
+                buildStartActivityNoAnimArgs(displayId, component)
+            } else {
+                buildStartActivityArgs(displayId, component)
+            }
             val method = Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
                 Array<String>::class.java,
@@ -125,7 +149,7 @@ object RearDisplayHelper {
                 String::class.java
             ).apply { isAccessible = true }
             // Wake the secondary rear display before launching activity on it
-            if (displayId != Display.DEFAULT_DISPLAY) {
+            if (wakeDisplay && displayId != Display.DEFAULT_DISPLAY) {
                 try {
                     val wakeArgs = arrayOf("input", "-d", displayId.toString(), "keyevent", "KEYCODE_WAKEUP")
                     val wakeProc = method.invoke(null, wakeArgs, null, null) as Process

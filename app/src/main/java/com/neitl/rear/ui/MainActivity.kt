@@ -23,6 +23,7 @@ import com.neitl.rear.display.RearDisplayHelper
 import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.CalendarReader
 import com.neitl.rear.provider.MediaControllerHelper
+import com.neitl.rear.service.RearKeeperService
 import com.neitl.rear.update.RearUpdater
 import com.neitl.rear.update.ReleaseInfo
 import com.neitl.rear.update.UpdateCheckResult
@@ -338,9 +339,9 @@ class MainActivity : Activity() {
             })
         })
 
-        // Optional Shizuku fallback (only shown if user wants it)
+        // Shizuku mode & automatic lockscreen keeper
         if (RearDisplayHelper.isShizukuAvailable()) {
-            container.addView(sectionLabel("ЗАПАСНОЙ РЕЖИМ (SHIZUKU)"))
+            container.addView(sectionLabel("SHIZUKU И АВТОПОКАЗ ПРИ БЛОКИРОВКЕ"))
             if (!RearDisplayHelper.hasShizukuPermission()) {
                 container.addView(actionButton("[ Выдать доступ в Shizuku ]") {
                     try {
@@ -349,10 +350,48 @@ class MainActivity : Activity() {
                     }
                 })
             } else {
-                container.addView(actionButton("[ Запустить через Shizuku (displayId=$targetDisplayId) ]") {
+                val autoOn = prefs.isAutoKeepOnRear()
+                if (autoOn) {
+                    try {
+                        RearKeeperService.start(this, showNow = false)
+                    } catch (_: Throwable) {
+                    }
+                }
+                container.addView(infoLine(
+                    if (autoOn) "● Автопоказ при блокировке / тапе: ВКЛ"
+                    else "● Автопоказ при блокировке / тапе: ВЫКЛ",
+                    if (autoOn) theme.accent else theme.textMuted
+                ))
+                container.addView(actionButton(
+                    if (autoOn) "[ Выключить автопоказ на 2-м экране ]"
+                    else "[ Включить автопоказ при блокировке / тапе ]"
+                ) {
+                    val next = !autoOn
+                    prefs.setAutoKeepOnRear(next)
+                    if (next) {
+                        RearKeeperService.start(this, showNow = false)
+                        Toast.makeText(this, "Автопоказ включён (работает при пробуждении 2-го экрана)", Toast.LENGTH_SHORT).show()
+                    } else {
+                        RearKeeperService.stop(this)
+                        Toast.makeText(this, "Автопоказ остановлен", Toast.LENGTH_SHORT).show()
+                    }
+                    render()
+                })
+                container.addView(actionButton("[ Показать сейчас на 2-м экране (displayId=$targetDisplayId) ]") {
+                    if (prefs.isAutoKeepOnRear()) {
+                        try {
+                            RearKeeperService.start(this, showNow = false)
+                        } catch (_: Throwable) {
+                        }
+                    }
                     val comp = "$packageName/${RearActivity::class.java.name}"
                     bgExecutor.execute {
-                        val res = RearDisplayHelper.launchOnDisplayViaShizuku(targetDisplayId, comp)
+                        val res = RearDisplayHelper.launchOnDisplayViaShizuku(
+                            displayId = targetDisplayId,
+                            component = comp,
+                            wakeDisplay = true,
+                            noAnimation = true
+                        )
                         runOnUiThread {
                             res.fold(
                                 onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
