@@ -14,6 +14,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.neitl.rear.BuildConfig
 import com.neitl.rear.data.RearPrefs
 import com.neitl.rear.display.RearDisplayHelper
@@ -56,8 +59,10 @@ class MainActivity : Activity() {
         syncIncomingTheme()
         Shizuku.addRequestPermissionResultListener(shizukuPermListener)
 
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         rootScroll = ScrollView(this).apply {
             isFillViewport = true
+            clipToPadding = false
         }
         container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -66,6 +71,14 @@ class MainActivity : Activity() {
         }
         rootScroll.addView(container)
         setContentView(rootScroll)
+        ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { view, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(rootScroll)
         render()
     }
 

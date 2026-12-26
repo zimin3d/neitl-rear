@@ -31,9 +31,9 @@ android {
         applicationId = "com.neitl.rear"
         minSdk = 26
         targetSdk = 34
-        val minVersionCode = 6
+        val minVersionCode = 7
         versionCode = maxOf(System.getenv("VERSION_CODE")?.toIntOrNull() ?: minVersionCode, minVersionCode)
-        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.5.0"
+        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.6.0"
     }
 
     signingConfigs {

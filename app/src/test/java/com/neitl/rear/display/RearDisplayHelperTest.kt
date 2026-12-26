@@ -3,6 +3,7 @@ package com.neitl.rear.display
 import android.view.Display
 import com.neitl.rear.data.RearTab
 import com.neitl.rear.provider.MediaControllerHelper
+import com.neitl.rear.ui.RearActivity
 import com.neitl.rear.ui.ThemeId
 import com.neitl.rear.ui.ThemeManager
 import org.junit.Assert.assertArrayEquals
@@ -59,5 +60,12 @@ class RearDisplayHelperTest {
         assertEquals("Spotify", MediaControllerHelper.friendlyPlayerName("com.spotify.music"))
         assertEquals("2:53", MediaControllerHelper.formatDuration(173_000L))
         assertEquals("1:05:09", MediaControllerHelper.formatDuration(3_909_000L))
+    }
+
+    @Test
+    fun computesRoundedCornerSafeInsetForXiaomi17Pro() {
+        assertEquals(0, RearActivity.computeCornerInsetPx(0))
+        // Xiaomi 17 Pro rear screen rounded corner radius = 101px -> ~30px safe arc inset
+        assertEquals(30, RearActivity.computeCornerInsetPx(101))
     }
 }
