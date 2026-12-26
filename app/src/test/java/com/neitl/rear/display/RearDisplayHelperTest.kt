@@ -76,4 +76,16 @@ class RearDisplayHelperTest {
         // Xiaomi 17 Pro rear screen rounded corner radius = 101px -> ~30px safe arc inset
         assertEquals(30, RearActivity.computeCornerInsetPx(101))
     }
+
+    @Test
+    fun parsesTaskLocationFromHyperOsStackList() {
+        val sample = """
+            RootTask id=153 bounds=[0,0][1220,2656] displayId=0 userId=0
+              taskId=153: com.neitl.rear/com.neitl.rear.ui.MainActivity bounds=[0,0][1220,2656]
+            RootTask id=154 bounds=[0,0][904,572] displayId=1 userId=0
+              taskId=154: com.neitl.rear/com.neitl.rear.ui.RearActivity bounds=[0,0][904,572]
+        """.trimIndent()
+        val loc = RearDisplayHelper.parseTaskLocationFromStackList(sample, "com.neitl.rear", "RearActivity")
+        assertEquals(TaskLocation(taskId = 154, displayId = 1), loc)
+    }
 }

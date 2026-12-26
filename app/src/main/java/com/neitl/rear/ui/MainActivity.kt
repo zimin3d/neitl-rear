@@ -354,6 +354,49 @@ class MainActivity : Activity() {
                 }
                 render()
             })
+
+            val stockStatusLine = infoLine("  Штатная заставка Xiaomi: проверка...", theme.textMuted)
+            container.addView(stockStatusLine)
+            val stockRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            stockRow.addView(halfButton("Приглушить штатную", true) {
+                bgExecutor.execute {
+                    val res = RearDisplayHelper.suspendStockRearAppViaShizuku()
+                    runOnUiThread {
+                        res.fold(
+                            onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+                            onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
+                        )
+                        render()
+                    }
+                }
+            })
+            stockRow.addView(halfButton("Вернуть штатную", false) {
+                bgExecutor.execute {
+                    val res = RearDisplayHelper.restoreStockRearAppViaShizuku()
+                    runOnUiThread {
+                        res.fold(
+                            onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+                            onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
+                        )
+                        render()
+                    }
+                }
+            })
+            container.addView(stockRow)
+            if (!bgExecutor.isShutdown) {
+                bgExecutor.execute {
+                    val suspended = RearDisplayHelper.isStockRearSuspendedViaShizuku()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        stockStatusLine.text = if (suspended) {
+                            "● Штатная заставка Xiaomi: приглушена (не перебивает NEITL)"
+                        } else {
+                            "● Штатная заставка Xiaomi: активна (может перебивать при блокировке)"
+                        }
+                        stockStatusLine.setTextColor(if (suspended) theme.accent else theme.warn)
+                    }
+                }
+            }
         }
 
         container.addView(actionButton("[ Предпросмотр на основном экране ]") {
