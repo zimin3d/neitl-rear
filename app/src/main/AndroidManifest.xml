@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <queries>
@@ -46,8 +47,7 @@
             android:process=":rear"
             android:resizeableActivity="true"
             android:showWhenLocked="true"
-            android:taskAffinity="com.neitl.rear.subscreen"
-            android:turnScreenOn="true">
+            android:taskAffinity="com.neitl.rear.subscreen">
             <meta-data
                 android:name="miui.rear.policy"
                 android:value="1" />
@@ -61,6 +61,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="rear_display_companion" />
         </service>
+
+        <receiver
+            android:name=".service.RearBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".service.RearNotificationListener"

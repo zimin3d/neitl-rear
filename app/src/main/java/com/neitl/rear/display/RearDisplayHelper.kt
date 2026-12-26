@@ -25,15 +25,32 @@ data class TaskLocation(
     val displayId: Int
 )
 
+enum class PanelLocation {
+    REAR,
+    MAIN,
+    DISPLACED,
+    NOWHERE
+}
+
 object RearDisplayHelper {
 
     private const val CATEGORY_ALL_INCLUDING_DISABLED =
         "android.hardware.display.category.ALL_INCLUDING_DISABLED"
     private const val STOCK_SUBSCREEN_PKG = "com.xiaomi.subscreencenter"
+    private const val XIAOMI_17_PRO_REAR_PHYS_SUFFIX = "332"
 
     private val SAFE_COMPONENT_REGEX = Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.\$]+$")
     private val TASK_ID_REGEX = Regex("""taskId=(\d+)""")
-    private val DISPLAY_ID_REGEX = Regex("""displayId=(\d+)""")
+    private val DISPLAY_ID_REGEX = Regex("""\b(?:displayId|display)=(\d+)""")
+    private val PHYS_DISPLAY_ID_REGEX = Regex("""mDisplayId=(\d+)""")
+    private val PHYS_DEVICE_LOCAL_REGEX = Regex("""local:(\d+)""")
+    private val SF_DISPLAY_HEADER_REGEX = Regex(
+        """Display (\d+) (?:\((active|inactive)\) HWC layers:|HWC layers \(top to bottom\):)"""
+    )
+    private val SF_LAYER_LINE_REGEX = Regex("""^\s*\S+#\d+[ \t\r]*$""", RegexOption.MULTILINE)
+
+    @Volatile
+    private var cachedRearPhysicalId: String? = null
 
     fun isShizukuAvailable(): Boolean {
         return try {
@@ -136,7 +153,7 @@ object RearDisplayHelper {
 
     /**
      * Parses `am stack list` output to find the taskId and current displayId of [activitySimpleName]
-     * inside [packageName].
+     * inside [packageName]. Supports both `displayId=` and `display=` headers across Android/HyperOS.
      */
     internal fun parseTaskLocationFromStackList(
         output: String,
@@ -146,10 +163,8 @@ object RearDisplayHelper {
         var currentDisplayId = -1
         for (rawLine in output.lineSequence()) {
             val line = rawLine.trim()
-            if (line.startsWith("RootTask") || line.startsWith("Stack")) {
-                DISPLAY_ID_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
-                    currentDisplayId = it
-                }
+            DISPLAY_ID_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+                currentDisplayId = it
             }
             if (line.contains(packageName) && line.contains(activitySimpleName)) {
                 val tid = TASK_ID_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -159,6 +174,87 @@ object RearDisplayHelper {
             }
         }
         return null
+    }
+
+    /**
+     * Extracts the physical display ID (e.g. `4630946949513469332`) for logical [displayId]
+     * from `dumpsys display | grep -E 'mDisplayId=|mPrimaryDisplayDevice='`.
+     */
+    internal fun parseRearPhysicalId(dumpsysDisplayOutput: String, displayId: Int): String? {
+        var currentLogical = -1
+        for (rawLine in dumpsysDisplayOutput.lineSequence()) {
+            val line = rawLine.trim()
+            PHYS_DISPLAY_ID_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+                currentLogical = it
+            }
+            if (currentLogical == displayId && line.contains("mPrimaryDisplayDevice=")) {
+                PHYS_DEVICE_LOCAL_REGEX.find(line)?.groupValues?.getOrNull(1)?.let {
+                    return it
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Parses `dumpsys SurfaceFlinger` HWC layers to determine where [activitySimpleName]
+     * is currently compositing:
+     * - [PanelLocation.MAIN] if compositing on a non-rear display (stranded on front)
+     * - [PanelLocation.REAR] if compositing on the rear display
+     * - [PanelLocation.DISPLACED] if rear display is active with other layers (e.g. stock screensaver)
+     * - [PanelLocation.NOWHERE] if rear display is inactive/dark or SurfaceFlinger had no match
+     */
+    internal fun parsePanelWhereFromSurfaceFlinger(
+        dump: String,
+        rearPhysicalId: String?,
+        packageName: String,
+        activitySimpleName: String
+    ): PanelLocation {
+        if (!dump.contains("HWC layers")) return PanelLocation.NOWHERE
+        val matches = SF_DISPLAY_HEADER_REGEX.findAll(dump).toList()
+        if (matches.isEmpty()) return PanelLocation.NOWHERE
+
+        var foundOnMain = false
+        var foundOnRear = false
+        var rearHasAnyLayer = false
+        var rearIsActive = false
+
+        for (i in matches.indices) {
+            val m = matches[i]
+            val physId = m.groupValues[1]
+            val activeState = m.groupValues[2]
+            val start = m.range.last + 1
+            val end = if (i + 1 < matches.size) matches[i + 1].range.first else dump.length
+            val section = dump.substring(start, end)
+
+            val isRear = if (rearPhysicalId != null) {
+                physId == rearPhysicalId
+            } else {
+                physId.endsWith(XIAOMI_17_PRO_REAR_PHYS_SUFFIX)
+            }
+
+            if (isRear) {
+                val hasLayer = SF_LAYER_LINE_REGEX.containsMatchIn(section)
+                if (hasLayer) rearHasAnyLayer = true
+                if (activeState == "active" || (activeState.isEmpty() && hasLayer)) {
+                    rearIsActive = true
+                }
+            }
+
+            val hasPanel = section.lineSequence().any { line ->
+                line.contains(packageName) && line.contains(activitySimpleName)
+            }
+            if (hasPanel) {
+                if (isRear) foundOnRear = true else foundOnMain = true
+            }
+        }
+
+        return when {
+            foundOnMain -> PanelLocation.MAIN
+            foundOnRear -> PanelLocation.REAR
+            rearHasAnyLayer && rearIsActive -> PanelLocation.DISPLACED
+            else -> PanelLocation.NOWHERE
+        }
     }
 
     private fun execShizuku(args: Array<String>): Pair<Int, String> {
@@ -180,6 +276,43 @@ object RearDisplayHelper {
         return code to combined
     }
 
+    private fun resolveRearPhysicalIdViaShizuku(displayId: Int): String? {
+        cachedRearPhysicalId?.let { return it }
+        return try {
+            val (_, out) = execShizuku(
+                arrayOf("sh", "-c", "dumpsys display | grep -E 'mDisplayId=|mPrimaryDisplayDevice='")
+            )
+            parseRearPhysicalId(out, displayId)?.also { cachedRearPhysicalId = it }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun detectPanelWhereViaShizuku(displayId: Int, component: String): PanelLocation {
+        if (!hasShizukuPermission()) return PanelLocation.NOWHERE
+        return try {
+            val pkg = component.substringBefore('/')
+            val simpleName = component.substringAfterLast('.')
+            val rearPhys = resolveRearPhysicalIdViaShizuku(displayId)
+            val (_, sfDump) = execShizuku(arrayOf("dumpsys", "SurfaceFlinger"))
+            parsePanelWhereFromSurfaceFlinger(sfDump, rearPhys, pkg, simpleName)
+        } catch (_: Throwable) {
+            PanelLocation.NOWHERE
+        }
+    }
+
+    fun findTaskLocationViaShizuku(component: String): TaskLocation? {
+        if (!hasShizukuPermission()) return null
+        return try {
+            val pkg = component.substringBefore('/')
+            val simpleName = component.substringAfterLast('.')
+            val (_, stackOut) = execShizuku(arrayOf("am", "stack", "list"))
+            parseTaskLocationFromStackList(stackOut, pkg, simpleName)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun isCameraForegroundViaShizuku(): Boolean {
         if (!hasShizukuPermission()) return false
         return try {
@@ -192,25 +325,52 @@ object RearDisplayHelper {
         }
     }
 
-    fun isStockRearSuspendedViaShizuku(): Boolean {
+    /**
+     * Returns true if `com.xiaomi.subscreencenter` is either uninstalled for user 0
+     * or suspended for user 0.
+     */
+    fun isStockRearDisabledViaShizuku(): Boolean {
         if (!hasShizukuPermission()) return false
         return try {
-            val (_, out) = execShizuku(arrayOf("dumpsys", "package", STOCK_SUBSCREEN_PKG))
-            out.contains("suspended=true") || out.contains("installed=false")
+            val (_, listOut) = execShizuku(
+                arrayOf("pm", "list", "packages", "--user", "0", STOCK_SUBSCREEN_PKG)
+            )
+            val isInstalledForUser0 = listOut.lineSequence().any {
+                it.trim() == "package:$STOCK_SUBSCREEN_PKG"
+            }
+            if (!isInstalledForUser0) return true
+
+            val (_, dumpOut) = execShizuku(arrayOf("dumpsys", "package", STOCK_SUBSCREEN_PKG))
+            val user0Line = dumpOut.lineSequence().firstOrNull { it.contains("User 0:") }.orEmpty()
+            user0Line.contains("suspended=true") || user0Line.contains("installed=false")
         } catch (_: Throwable) {
             false
         }
     }
 
-    fun suspendStockRearAppViaShizuku(): Result<String> {
+    /**
+     * Hides `com.xiaomi.subscreencenter` for user 0 (reversible 1-tap via `pm install-existing`).
+     * Tries `pm uninstall -k --user 0` first because HyperOS 3's secondary home launcher ignores
+     * `pm suspend`; falls back to `pm suspend` + `am force-stop` if uninstall is denied.
+     */
+    fun disableStockRearAppViaShizuku(): Result<String> {
         if (!hasShizukuPermission()) return Result.failure(IllegalStateException("Нет доступа к Shizuku"))
         return try {
-            val (c1, o1) = execShizuku(arrayOf("pm", "suspend", "--user", "0", STOCK_SUBSCREEN_PKG))
+            val (uCode, uOut) = execShizuku(
+                arrayOf("pm", "uninstall", "-k", "--user", "0", STOCK_SUBSCREEN_PKG)
+            )
+            if (uCode == 0 || uOut.contains("Success", ignoreCase = true) || isStockRearDisabledViaShizuku()) {
+                return Result.success("Штатная заставка скрыта для user 0")
+            }
+
+            val (sCode, sOut) = execShizuku(
+                arrayOf("pm", "suspend", "--user", "0", STOCK_SUBSCREEN_PKG)
+            )
             execShizuku(arrayOf("am", "force-stop", STOCK_SUBSCREEN_PKG))
-            if (c1 == 0 || o1.contains("suspended state: true", ignoreCase = true)) {
+            if (sCode == 0 || sOut.contains("suspended state: true", ignoreCase = true)) {
                 Result.success("Штатная заставка приостановлена")
             } else {
-                Result.failure(RuntimeException(o1.ifEmpty { "Exit $c1" }))
+                Result.failure(RuntimeException(uOut.ifEmpty { sOut.ifEmpty { "Exit $uCode/$sCode" } }))
             }
         } catch (t: Throwable) {
             Result.failure(t)
@@ -220,12 +380,19 @@ object RearDisplayHelper {
     fun restoreStockRearAppViaShizuku(): Result<String> {
         if (!hasShizukuPermission()) return Result.failure(IllegalStateException("Нет доступа к Shizuku"))
         return try {
-            execShizuku(arrayOf("pm", "install-existing", "--user", "0", STOCK_SUBSCREEN_PKG))
-            val (c2, o2) = execShizuku(arrayOf("pm", "unsuspend", "--user", "0", STOCK_SUBSCREEN_PKG))
-            if (c2 == 0 || o2.contains("suspended state: false", ignoreCase = true)) {
-                Result.success("Штатная заставка восстановлена")
+            val (c1, o1) = execShizuku(
+                arrayOf("pm", "install-existing", "--user", "0", STOCK_SUBSCREEN_PKG)
+            )
+            val (c2, o2) = execShizuku(
+                arrayOf("pm", "unsuspend", "--user", "0", STOCK_SUBSCREEN_PKG)
+            )
+            if (c1 == 0 || c2 == 0 ||
+                o1.contains("installed for user", ignoreCase = true) ||
+                o2.contains("suspended state: false", ignoreCase = true)
+            ) {
+                Result.success("Штатная заставка Xiaomi восстановлена")
             } else {
-                Result.failure(RuntimeException(o2.ifEmpty { "Exit $c2" }))
+                Result.failure(RuntimeException(o1.ifEmpty { o2.ifEmpty { "Exit $c1/$c2" } }))
             }
         } catch (t: Throwable) {
             Result.failure(t)
@@ -238,7 +405,7 @@ object RearDisplayHelper {
             val loc = parseTaskLocationFromStackList(stackOut, pkg, simpleName)
             if (loc != null) return loc
             try {
-                Thread.sleep(50L)
+                Thread.sleep(60L)
             } catch (_: InterruptedException) {
                 break
             }
@@ -246,12 +413,23 @@ object RearDisplayHelper {
         return null
     }
 
+    private fun wakeDisplayQuietly(displayId: Int) {
+        if (displayId == Display.DEFAULT_DISPLAY) return
+        try {
+            execShizuku(arrayOf("input", "-d", displayId.toString(), "keyevent", "KEYCODE_WAKEUP"))
+        } catch (_: Throwable) {
+        }
+    }
+
     /**
-     * Keyguard-safe launch on [displayId]:
+     * Keyguard-safe, SurfaceFlinger-verified placement on [displayId]:
      * 1. Attempts direct `am start --display <displayId>`.
-     * 2. If HyperOS Keyguard refuses direct secondary-display launch (task missing or on display 0),
-     *    starts the activity on the front display (where `showWhenLocked=true` is accepted) and
-     *    moves its stack directly onto [displayId] via `am display move-stack <taskId> <displayId>`.
+     * 2. Verifies via `am stack list` + `dumpsys SurfaceFlinger` that the activity is actually
+     *    placed on [displayId] (not refused by Keyguard or stranded on Display 0).
+     * 3. If refused or stranded on Display 0, starts on front (where `showWhenLocked=true` works)
+     *    and moves its stack directly onto [displayId] via `am display move-stack <taskId> <displayId>`,
+     *    re-issuing the move if SurfaceFlinger still reports it on MAIN.
+     * 4. Wakes [displayId] ONLY when [wakeDisplay] is true (silent keep-alive leaves rear dark).
      */
     fun launchOnDisplayViaShizuku(
         displayId: Int,
@@ -271,28 +449,20 @@ object RearDisplayHelper {
             val pkg = component.substringBefore('/')
             val simpleName = component.substringAfterLast('.')
 
-            // Wake the secondary rear display if requested
-            if (wakeDisplay && displayId != Display.DEFAULT_DISPLAY) {
-                try {
-                    execShizuku(arrayOf("input", "-d", displayId.toString(), "keyevent", "KEYCODE_WAKEUP"))
-                } catch (_: Throwable) {
-                }
-            }
-
-            // 1. Direct launch attempt
+            // 1. Direct launch attempt onto target display
             val (code, out) = execShizuku(args)
 
-            // 2. Verify task actually landed on target displayId (Keyguard on HyperOS 3 often refuses --display 1)
             if (displayId != Display.DEFAULT_DISPLAY) {
-                val locAfterDirect = pollTaskLocation(pkg, simpleName, attempts = 4)
-                if (locAfterDirect != null && locAfterDirect.displayId == displayId) {
-                    // Already on Display 1; move-stack also brings it to front if covered
-                    execShizuku(arrayOf("am", "display", "move-stack", locAfterDirect.taskId.toString(), displayId.toString()))
-                    return Result.success("OK (display=$displayId, task=${locAfterDirect.taskId})")
+                var loc = pollTaskLocation(pkg, simpleName, attempts = 6)
+                var where = detectPanelWhereViaShizuku(displayId, component)
+
+                if (loc != null && loc.displayId == displayId && where == PanelLocation.REAR) {
+                    if (wakeDisplay) wakeDisplayQuietly(displayId)
+                    return Result.success("OK (display=$displayId, task=${loc.taskId})")
                 }
 
-                // 3. Keyguard fallback: start on front display (no --display), then move stack to Display 1
-                var taskId = locAfterDirect?.taskId ?: -1
+                // 2. If direct launch was refused by Keyguard (no task), start on front then move
+                var taskId = loc?.taskId ?: -1
                 if (taskId <= 0) {
                     execShizuku(
                         arrayOf(
@@ -305,19 +475,34 @@ object RearDisplayHelper {
                             component
                         )
                     )
-                    taskId = pollTaskLocation(pkg, simpleName, attempts = 15)?.taskId ?: -1
+                    loc = pollTaskLocation(pkg, simpleName, attempts = 15)
+                    taskId = loc?.taskId ?: -1
                 }
+
+                // 3. Move task onto rear display (also brings it to top if displaced)
                 if (taskId > 0) {
                     val (mvCode, mvOut) = execShizuku(
                         arrayOf("am", "display", "move-stack", taskId.toString(), displayId.toString())
                     )
-                    if (mvCode == 0 && !mvOut.contains("Exception", ignoreCase = true) && !mvOut.contains("Error", ignoreCase = true)) {
+                    where = detectPanelWhereViaShizuku(displayId, component)
+                    if (where == PanelLocation.MAIN) {
+                        // HyperOS sometimes leaves the surface compositing on Display 0 on first move
+                        execShizuku(
+                            arrayOf("am", "display", "move-stack", taskId.toString(), displayId.toString())
+                        )
+                    }
+                    if (wakeDisplay) wakeDisplayQuietly(displayId)
+                    if (mvCode == 0 &&
+                        !mvOut.contains("Exception", ignoreCase = true) &&
+                        !mvOut.contains("Error", ignoreCase = true)
+                    ) {
                         return Result.success("OK move-stack (task=$taskId -> display=$displayId)")
                     }
                     return Result.failure(RuntimeException("move-stack failed: $mvOut"))
                 }
             }
 
+            if (wakeDisplay) wakeDisplayQuietly(displayId)
             if (code == 0) {
                 Result.success(out.ifEmpty { "OK (display=$displayId)" })
             } else {

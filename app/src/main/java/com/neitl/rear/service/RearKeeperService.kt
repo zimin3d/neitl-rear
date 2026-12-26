@@ -17,10 +17,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
-import android.view.Display
 import androidx.core.content.ContextCompat
 import com.neitl.rear.R
 import com.neitl.rear.data.RearPrefs
+import com.neitl.rear.display.PanelLocation
 import com.neitl.rear.display.RearDisplayHelper
 import com.neitl.rear.ui.MainActivity
 import com.neitl.rear.ui.RearActivity
@@ -30,9 +30,13 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Keeps NEITL Rear on top of the secondary rear display whenever the phone locks
- * or the rear screen wakes up (double-tap / flip), while keeping
- * com.xiaomi.subscreencenter intact so native double-tap wakeup keeps working.
+ * Keeps NEITL Rear placed and on top of Display 1 on Xiaomi 17 Pro (HyperOS 3).
+ *
+ * Important HyperOS 3 quirk: DisplayManager.getDisplay(1).state often reports STATE_OFF even
+ * while Display 1 is visibly lit (committedState=ON) or transitioning during lock/double-tap.
+ * Therefore we NEVER gate placement on Display.getState(); instead we keep RearActivity
+ * silently placed on Display 1 and verify real composition via `dumpsys SurfaceFlinger`
+ * and `am stack list`.
  */
 class RearKeeperService : Service() {
 
@@ -43,22 +47,16 @@ class RearKeeperService : Service() {
     private val logTimeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     private var rearDisplayId: Int = 1
-    private var lastRearState: Int = Display.STATE_UNKNOWN
     private var lastLaunchElapsedMs: Long = 0L
     @Volatile
     private var rearActivityResumed: Boolean = false
     private var receiversRegistered: Boolean = false
 
-    private val watchdogRunnable = object : Runnable {
+    private val keepAliveRunnable = object : Runnable {
         override fun run() {
             if (!prefs.isAutoKeepOnRear()) return
-            val state = currentRearDisplayState()
-            if (isDisplayActiveState(state)) {
-                if (!rearActivityResumed) {
-                    launchRearNow(reason = "watchdog", forceWake = false)
-                }
-                mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
-            }
+            verifyAndKeepOnRear(reason = "keepalive")
+            mainHandler.postDelayed(this, KEEPALIVE_INTERVAL_MS)
         }
     }
 
@@ -73,19 +71,9 @@ class RearKeeperService : Service() {
 
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != rearDisplayId) return
-            val state = currentRearDisplayState()
-            val prev = lastRearState
-            lastRearState = state
-
-            if (!isDisplayActiveState(state)) {
-                mainHandler.removeCallbacks(watchdogRunnable)
-                rearActivityResumed = false
-                return
-            }
-
-            // Rear display transitioned to ON / DOZE: run burst reclaim so we beat SubScreenLauncher
-            if (!isDisplayActiveState(prev) || !rearActivityResumed) {
-                triggerReclaimBurst(reason = "display_${state}")
+            if (!prefs.isAutoKeepOnRear()) return
+            if (!rearActivityResumed) {
+                triggerReclaimBurst(reason = "display_chg")
             }
         }
     }
@@ -94,25 +82,23 @@ class RearKeeperService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    // Front screen just locked: HyperOS pushes SubScreenLauncher onto Display 1.
-                    // Schedule a burst so NEITL Rear reclaims Display 1 as soon as it wakes.
+                    // Front screen locked: place/reclaim immediately without gating on Display.getState()
                     triggerReclaimBurst(reason = "screen_off")
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    if (isDisplayActiveState(currentRearDisplayState()) && !rearActivityResumed) {
-                        triggerReclaimBurst(reason = "screen_on")
+                    if (prefs.isAutoKeepOnRear()) {
+                        verifyAndKeepOnRear(reason = "front_wake")
                     }
                 }
                 ACTION_REAR_VISIBILITY -> {
                     val visible = intent.getBooleanExtra(EXTRA_VISIBLE, false)
                     rearActivityResumed = visible
-                    if (!visible && isDisplayActiveState(currentRearDisplayState())) {
-                        // SubScreenLauncher stole focus while rear screen is still lit: reclaim quickly
+                    if (!visible && prefs.isAutoKeepOnRear()) {
                         mainHandler.postDelayed({
-                            if (!rearActivityResumed && isDisplayActiveState(currentRearDisplayState())) {
-                                launchRearNow(reason = "reclaim", forceWake = false)
+                            if (!rearActivityResumed && prefs.isAutoKeepOnRear()) {
+                                verifyAndKeepOnRear(reason = "reclaim")
                             }
-                        }, 280L)
+                        }, 320L)
                     }
                 }
             }
@@ -125,7 +111,6 @@ class RearKeeperService : Service() {
         prefs = RearPrefs(this)
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         refreshRearDisplayId()
-        lastRearState = currentRearDisplayState()
 
         ensureChannel()
         val notif = buildNotification()
@@ -147,8 +132,10 @@ class RearKeeperService : Service() {
         receiversRegistered = true
 
         recordLog("служба запущена (display=$rearDisplayId)")
-        if (isDisplayActiveState(lastRearState)) {
-            triggerReclaimBurst(reason = "start")
+        if (prefs.isAutoKeepOnRear()) {
+            // Proactively place RearActivity silently on Display 1 so double-tap & lock show it immediately
+            launchRearNow(reason = "start", forceWake = false, ignoreCooldown = true)
+            scheduleKeepAlive()
         }
     }
 
@@ -161,7 +148,9 @@ class RearKeeperService : Service() {
         }
         if (intent?.action == ACTION_SHOW_NOW) {
             launchRearNow(reason = "manual", forceWake = true, ignoreCooldown = true)
-            scheduleWatchdog()
+        }
+        if (prefs.isAutoKeepOnRear()) {
+            scheduleKeepAlive()
         }
         return START_STICKY
     }
@@ -193,18 +182,6 @@ class RearKeeperService : Service() {
         }
     }
 
-    private fun currentRearDisplayState(): Int {
-        val dm = displayManager ?: return Display.STATE_UNKNOWN
-        val d = dm.getDisplay(rearDisplayId) ?: RearDisplayHelper.findRearDisplayObject(this, rearDisplayId)
-        return d?.state ?: Display.STATE_UNKNOWN
-    }
-
-    private fun isDisplayActiveState(state: Int): Boolean {
-        return state == Display.STATE_ON ||
-            state == Display.STATE_DOZE ||
-            state == Display.STATE_ON_SUSPEND
-    }
-
     private fun isInPhoneCall(): Boolean {
         return try {
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
@@ -217,25 +194,70 @@ class RearKeeperService : Service() {
         }
     }
 
-    private fun triggerReclaimBurst(reason: String) {
-        if (!prefs.isAutoKeepOnRear()) return
-        // 3-step burst beats HyperOS SubScreenLauncher racing onto Display 1 after lock/wakeup
-        val delays = longArrayOf(120L, 650L, 1450L)
-        delays.forEach { d ->
-            mainHandler.postDelayed({
-                if (!prefs.isAutoKeepOnRear() || rearActivityResumed) return@postDelayed
-                if (isDisplayActiveState(currentRearDisplayState())) {
-                    launchRearNow(reason = reason, forceWake = false)
-                }
-            }, d)
+    private fun scheduleKeepAlive() {
+        mainHandler.removeCallbacks(keepAliveRunnable)
+        if (prefs.isAutoKeepOnRear()) {
+            mainHandler.postDelayed(keepAliveRunnable, KEEPALIVE_INTERVAL_MS)
         }
-        scheduleWatchdog()
     }
 
-    private fun scheduleWatchdog() {
-        mainHandler.removeCallbacks(watchdogRunnable)
-        if (prefs.isAutoKeepOnRear() && isDisplayActiveState(currentRearDisplayState())) {
-            mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+    private fun triggerReclaimBurst(reason: String) {
+        if (!prefs.isAutoKeepOnRear()) return
+        // Multi-step burst beats HyperOS SubScreenLauncher racing onto Display 1 after lock/wakeup
+        val delays = longArrayOf(140L, 700L, 1550L)
+        delays.forEach { d ->
+            mainHandler.postDelayed({
+                if (!prefs.isAutoKeepOnRear()) return@postDelayed
+                verifyAndKeepOnRear(reason = reason)
+            }, d)
+        }
+        scheduleKeepAlive()
+    }
+
+    /**
+     * Checks real panel placement via SurfaceFlinger + `am stack list` and re-places silently
+     * whenever the panel is missing, stranded on MAIN (Display 0), or displaced by stock screensaver.
+     */
+    private fun verifyAndKeepOnRear(reason: String) {
+        if (!prefs.isAutoKeepOnRear()) return
+        if (isInPhoneCall()) return
+        if (!RearDisplayHelper.hasShizukuPermission()) {
+            recordLog("$reason: нет прав Shizuku")
+            return
+        }
+        if (bgExecutor.isShutdown) return
+
+        val targetId = rearDisplayId
+        val comp = "$packageName/${RearActivity::class.java.name}"
+        bgExecutor.execute {
+            if (RearDisplayHelper.isCameraForegroundViaShizuku()) return@execute
+
+            val where = RearDisplayHelper.detectPanelWhereViaShizuku(targetId, comp)
+            val needsPlacement = when (where) {
+                PanelLocation.REAR -> false
+                PanelLocation.MAIN, PanelLocation.DISPLACED -> true
+                PanelLocation.NOWHERE -> {
+                    // Display 1 may be dark/inactive; check if our task still exists on Display 1
+                    val loc = RearDisplayHelper.findTaskLocationViaShizuku(comp)
+                    loc == null || loc.displayId != targetId
+                }
+            }
+            if (!needsPlacement) return@execute
+
+            val now = SystemClock.elapsedRealtime()
+            if ((now - lastLaunchElapsedMs) < LAUNCH_COOLDOWN_MS) return@execute
+            lastLaunchElapsedMs = now
+
+            val res = RearDisplayHelper.launchOnDisplayViaShizuku(
+                displayId = targetId,
+                component = comp,
+                wakeDisplay = false,
+                noAnimation = true
+            )
+            res.fold(
+                onSuccess = { msg -> recordLog("$reason[$where] -> $msg") },
+                onFailure = { err -> recordLog("$reason[$where] -> ошибка: ${err.message}") }
+            )
         }
     }
 
@@ -268,7 +290,7 @@ class RearKeeperService : Service() {
                 noAnimation = true
             )
             res.fold(
-                onSuccess = { recordLog("$reason -> OK (display=$targetId)") },
+                onSuccess = { msg -> recordLog("$reason -> $msg") },
                 onFailure = { err -> recordLog("$reason -> ошибка: ${err.message}") }
             )
         }
@@ -288,7 +310,7 @@ class RearKeeperService : Service() {
             "Задний экран NEITL Rear",
             NotificationManager.IMPORTANCE_MIN
         ).apply {
-            description = "Автоматически показывает NEITL Rear при блокировке и пробуждении 2-го экрана"
+            description = "Автоматически удерживает NEITL Rear на 2-м экране при блокировке и двойном тапе"
             setShowBadge(false)
         }
         nm.createNotificationChannel(ch)
@@ -310,7 +332,7 @@ class RearKeeperService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("NEITL Rear активен")
-            .setContentText("Автопоказ на 2-м экране при блокировке и пробуждении")
+            .setContentText("Удерживает панель на 2-м экране при блокировке и тапе")
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(
@@ -323,7 +345,7 @@ class RearKeeperService : Service() {
         private const val CHANNEL_ID = "neitl_rear_keeper"
         private const val NOTIF_ID = 701
         private const val LAUNCH_COOLDOWN_MS = 450L
-        private const val WATCHDOG_INTERVAL_MS = 2000L
+        private const val KEEPALIVE_INTERVAL_MS = 5000L
 
         const val ACTION_SHOW_NOW = "com.neitl.rear.ACTION_SHOW_NOW"
         const val ACTION_STOP = "com.neitl.rear.ACTION_STOP"

@@ -87,5 +87,72 @@ class RearDisplayHelperTest {
         """.trimIndent()
         val loc = RearDisplayHelper.parseTaskLocationFromStackList(sample, "com.neitl.rear", "RearActivity")
         assertEquals(TaskLocation(taskId = 154, displayId = 1), loc)
+
+        val altFormat = """
+            Stack id=42 bounds=[0,0][904,572] display=1 userId=0
+              taskId=42: com.neitl.rear/com.neitl.rear.ui.RearActivity visible=true
+        """.trimIndent()
+        assertEquals(
+            TaskLocation(taskId = 42, displayId = 1),
+            RearDisplayHelper.parseTaskLocationFromStackList(altFormat, "com.neitl.rear", "RearActivity")
+        )
+    }
+
+    @Test
+    fun parsesRearPhysicalIdFromDumpsysDisplay() {
+        val sample = """
+            mDisplayId=0
+            mPrimaryDisplayDevice=Built-in Screen, uniqueId=local:4630946949513469331
+            mDisplayId=1
+            mPrimaryDisplayDevice=Xiaomi SubScreen, uniqueId=local:4630946949513469332
+        """.trimIndent()
+        assertEquals("4630946949513469332", RearDisplayHelper.parseRearPhysicalId(sample, 1))
+        assertEquals("4630946949513469331", RearDisplayHelper.parseRearPhysicalId(sample, 0))
+        assertNull(RearDisplayHelper.parseRearPhysicalId(sample, 2))
+    }
+
+    @Test
+    fun detectsPanelWhereFromSurfaceFlingerDump() {
+        val physRear = "4630946949513469332"
+        val onRear = """
+            Display 4630946949513469331 (active) HWC layers:
+              com.miui.home/com.miui.home.launcher.Launcher#123
+            Display 4630946949513469332 (active) HWC layers:
+              com.neitl.rear/com.neitl.rear.ui.RearActivity#456
+        """.trimIndent()
+        assertEquals(
+            PanelLocation.REAR,
+            RearDisplayHelper.parsePanelWhereFromSurfaceFlinger(onRear, physRear, "com.neitl.rear", "RearActivity")
+        )
+
+        val onMain = """
+            Display 4630946949513469331 (active) HWC layers:
+              com.neitl.rear/com.neitl.rear.ui.RearActivity#456
+            Display 4630946949513469332 (inactive) HWC layers:
+        """.trimIndent()
+        assertEquals(
+            PanelLocation.MAIN,
+            RearDisplayHelper.parsePanelWhereFromSurfaceFlinger(onMain, physRear, "com.neitl.rear", "RearActivity")
+        )
+
+        val displaced = """
+            Display 4630946949513469331 (inactive) HWC layers:
+            Display 4630946949513469332 (active) HWC layers:
+              com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher#789
+        """.trimIndent()
+        assertEquals(
+            PanelLocation.DISPLACED,
+            RearDisplayHelper.parsePanelWhereFromSurfaceFlinger(displaced, physRear, "com.neitl.rear", "RearActivity")
+        )
+
+        val dark = """
+            Display 4630946949513469331 (active) HWC layers:
+              com.miui.home/com.miui.home.launcher.Launcher#123
+            Display 4630946949513469332 (inactive) HWC layers:
+        """.trimIndent()
+        assertEquals(
+            PanelLocation.NOWHERE,
+            RearDisplayHelper.parsePanelWhereFromSurfaceFlinger(dark, physRear, "com.neitl.rear", "RearActivity")
+        )
     }
 }

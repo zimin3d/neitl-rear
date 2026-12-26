@@ -358,12 +358,19 @@ class MainActivity : Activity() {
             val stockStatusLine = infoLine("  Штатная заставка Xiaomi: проверка...", theme.textMuted)
             container.addView(stockStatusLine)
             val stockRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            stockRow.addView(halfButton("Приглушить штатную", true) {
+            stockRow.addView(halfButton("Убрать штатную", true) {
                 bgExecutor.execute {
-                    val res = RearDisplayHelper.suspendStockRearAppViaShizuku()
+                    val res = RearDisplayHelper.disableStockRearAppViaShizuku()
                     runOnUiThread {
                         res.fold(
-                            onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
+                            onSuccess = { msg ->
+                                prefs.setAutoKeepOnRear(true)
+                                try {
+                                    RearKeeperService.start(this, showNow = true)
+                                } catch (_: Throwable) {
+                                }
+                                Toast.makeText(this, "$msg · запускаю NEITL Rear", Toast.LENGTH_SHORT).show()
+                            },
                             onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
                         )
                         render()
@@ -383,17 +390,21 @@ class MainActivity : Activity() {
                 }
             })
             container.addView(stockRow)
+            container.addView(infoLine(
+                "  Скрывает subscreencenter для user 0 (обратимо в 1 клик). Без этого HyperOS возвращает штатную заставку при блокировке и двойном тапе.",
+                theme.textMuted
+            ))
             if (!bgExecutor.isShutdown) {
                 bgExecutor.execute {
-                    val suspended = RearDisplayHelper.isStockRearSuspendedViaShizuku()
+                    val disabled = RearDisplayHelper.isStockRearDisabledViaShizuku()
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        stockStatusLine.text = if (suspended) {
-                            "● Штатная заставка Xiaomi: приглушена (не перебивает NEITL)"
+                        stockStatusLine.text = if (disabled) {
+                            "● Штатная заставка Xiaomi: скрыта (NEITL Rear главный на 2-м экране)"
                         } else {
-                            "● Штатная заставка Xiaomi: активна (может перебивать при блокировке)"
+                            "● Штатная заставка Xiaomi: АКТИВНА — нажмите «Убрать штатную»"
                         }
-                        stockStatusLine.setTextColor(if (suspended) theme.accent else theme.warn)
+                        stockStatusLine.setTextColor(if (disabled) theme.accent else theme.warn)
                     }
                 }
             }
