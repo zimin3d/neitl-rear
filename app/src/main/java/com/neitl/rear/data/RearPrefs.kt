@@ -3,6 +3,8 @@ package com.neitl.rear.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.neitl.rear.ui.ThemeId
+import java.io.File
+import java.util.Properties
 
 enum class RearTab(val id: String, val shortLabel: String) {
     OVERVIEW("overview", "ОБЗ"),
@@ -15,10 +17,14 @@ enum class RearTab(val id: String, val shortLabel: String) {
     }
 }
 
-class RearPrefs(private val sp: SharedPreferences) {
+class RearPrefs(
+    private val sp: SharedPreferences,
+    private val syncFile: File? = null
+) {
 
     constructor(context: Context) : this(
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        File(context.filesDir, SYNC_FILE_NAME)
     ) {
         migrateLegacyOffsetsIfNeeded()
     }
@@ -32,13 +38,58 @@ class RearPrefs(private val sp: SharedPreferences) {
                 .putInt("offset_$EDGE_BOTTOM", 0)
                 .putInt(KEY_OFFSET_SCHEMA, CURRENT_OFFSET_SCHEMA)
                 .apply()
+            writeSyncFile()
         }
     }
 
-    fun getThemeId(): ThemeId = ThemeId.fromId(sp.getString(KEY_THEME, ThemeId.OLED.id))
+    /**
+     * Reads theme and manual offsets directly from the cross-process properties file
+     * so `RearActivity` (`:rear` process) never sees stale in-memory SharedPreferences
+     * after `MainActivity` changes theme or offsets.
+     */
+    private fun readSyncProps(): Properties? {
+        val f = syncFile ?: return null
+        if (!f.exists()) return null
+        return try {
+            Properties().apply {
+                f.inputStream().use { load(it) }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun writeSyncFile() {
+        val f = syncFile ?: return
+        try {
+            val props = Properties().apply {
+                setProperty(KEY_THEME, sp.getString(KEY_THEME, ThemeId.OLED.id) ?: ThemeId.OLED.id)
+                setProperty("offset_$EDGE_LEFT", sp.getInt("offset_$EDGE_LEFT", 0).toString())
+                setProperty("offset_$EDGE_TOP", sp.getInt("offset_$EDGE_TOP", 0).toString())
+                setProperty("offset_$EDGE_RIGHT", sp.getInt("offset_$EDGE_RIGHT", 0).toString())
+                setProperty("offset_$EDGE_BOTTOM", sp.getInt("offset_$EDGE_BOTTOM", 0).toString())
+            }
+            val tmp = File(f.parentFile, "$SYNC_FILE_NAME.tmp")
+            tmp.outputStream().use { props.store(it, null) }
+            if (!tmp.renameTo(f)) {
+                f.outputStream().use { props.store(it, null) }
+                tmp.delete()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun getThemeId(): ThemeId {
+        val fileTheme = readSyncProps()?.getProperty(KEY_THEME)
+        if (!fileTheme.isNullOrBlank()) {
+            return ThemeId.fromId(fileTheme)
+        }
+        return ThemeId.fromId(sp.getString(KEY_THEME, ThemeId.OLED.id))
+    }
 
     fun setThemeId(id: ThemeId) {
-        sp.edit().putString(KEY_THEME, id.id).apply()
+        sp.edit().putString(KEY_THEME, id.id).commit()
+        writeSyncFile()
     }
 
     fun getActiveTab(): RearTab = RearTab.fromId(sp.getString(KEY_TAB, RearTab.OVERVIEW.id))
@@ -47,13 +98,18 @@ class RearPrefs(private val sp: SharedPreferences) {
         sp.edit().putString(KEY_TAB, tab.id).apply()
     }
 
-    fun getSafeOffsetDp(edge: String): Int = sp.getInt("offset_$edge", 0).coerceIn(0, 160)
+    fun getSafeOffsetDp(edge: String): Int {
+        val fileVal = readSyncProps()?.getProperty("offset_$edge")?.toIntOrNull()
+        val raw = fileVal ?: sp.getInt("offset_$edge", 0)
+        return raw.coerceIn(0, 160)
+    }
 
     fun cycleSafeOffsetDp(edge: String): Int {
         val steps = listOf(0, 32, 64, 96, 128)
         val cur = getSafeOffsetDp(edge)
         val next = steps.firstOrNull { it > cur } ?: 0
-        sp.edit().putInt("offset_$edge", next).apply()
+        sp.edit().putInt("offset_$edge", next).commit()
+        writeSyncFile()
         return next
     }
 
@@ -71,6 +127,7 @@ class RearPrefs(private val sp: SharedPreferences) {
 
     companion object {
         const val PREFS_NAME = "neitl_rear_prefs"
+        private const val SYNC_FILE_NAME = "rear_sync.properties"
         private const val KEY_THEME = "theme_id"
         private const val KEY_TAB = "active_tab"
         private const val KEY_AUTO_KEEP = "auto_keep_on_rear"

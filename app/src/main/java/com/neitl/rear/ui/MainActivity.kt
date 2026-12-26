@@ -470,6 +470,7 @@ class MainActivity : Activity() {
             container.addView(actionButton("$mark${id.label}") {
                 prefs.setThemeId(id)
                 notifyRearPrefsChanged()
+                Toast.makeText(this, "Тема применена: ${id.label}", Toast.LENGTH_SHORT).show()
                 render()
             })
         }

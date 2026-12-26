@@ -91,6 +91,7 @@ class RearActivity : Activity() {
     private var nowPlaying: NowPlayingInfo? = null
     private var volumePercent: Int = 0
     private var receiverRegistered = false
+    private var prefsSyncRegistered = false
     private var mediaSessionManager: MediaSessionManager? = null
     private var trackedController: MediaController? = null
     private var sessionsListenerRegistered = false
@@ -117,19 +118,22 @@ class RearActivity : Activity() {
         }
     }
 
+    private val prefsSyncReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_SYNC_PREFS) return
+            intent.getStringExtra(ThemeManager.EXTRA_THEME)?.takeIf { it.isNotBlank() }?.let {
+                theme = ThemeManager.palette(ThemeId.fromId(it))
+            }
+            if (intent.hasExtra(EXTRA_OFF_L)) manualOffsetL = intent.getIntExtra(EXTRA_OFF_L, 0)
+            if (intent.hasExtra(EXTRA_OFF_T)) manualOffsetT = intent.getIntExtra(EXTRA_OFF_T, 0)
+            if (intent.hasExtra(EXTRA_OFF_R)) manualOffsetR = intent.getIntExtra(EXTRA_OFF_R, 0)
+            if (intent.hasExtra(EXTRA_OFF_B)) manualOffsetB = intent.getIntExtra(EXTRA_OFF_B, 0)
+            applyCurrentThemeAndRender()
+        }
+    }
+
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == ACTION_SYNC_PREFS) {
-                intent.getStringExtra(ThemeManager.EXTRA_THEME)?.takeIf { it.isNotBlank() }?.let {
-                    prefs.setThemeId(ThemeId.fromId(it))
-                }
-                if (intent.hasExtra(EXTRA_OFF_L)) manualOffsetL = intent.getIntExtra(EXTRA_OFF_L, 0)
-                if (intent.hasExtra(EXTRA_OFF_T)) manualOffsetT = intent.getIntExtra(EXTRA_OFF_T, 0)
-                if (intent.hasExtra(EXTRA_OFF_R)) manualOffsetR = intent.getIntExtra(EXTRA_OFF_R, 0)
-                if (intent.hasExtra(EXTRA_OFF_B)) manualOffsetB = intent.getIntExtra(EXTRA_OFF_B, 0)
-                reloadThemeAndRender()
-                return
-            }
             reloadDataAndRender()
         }
     }
@@ -266,6 +270,17 @@ class RearActivity : Activity() {
         ViewCompat.requestApplyInsets(outerRoot)
         applySafePadding()
         renderUI()
+
+        // Keep theme/offset sync active even while Display 1 is paused/asleep
+        if (!prefsSyncRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                prefsSyncReceiver,
+                IntentFilter(ACTION_SYNC_PREFS),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            prefsSyncRegistered = true
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -307,7 +322,6 @@ class RearActivity : Activity() {
                 addAction(Intent.ACTION_TIME_CHANGED)
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
                 addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
-                addAction(ACTION_SYNC_PREFS)
             }
             ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiverRegistered = true
@@ -352,6 +366,13 @@ class RearActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (prefsSyncRegistered) {
+            try {
+                unregisterReceiver(prefsSyncReceiver)
+            } catch (_: Throwable) {
+            }
+            prefsSyncRegistered = false
+        }
         try {
             Shizuku.removeBinderReceivedListener(shizukuBinderListener)
         } catch (_: Throwable) {
@@ -486,7 +507,12 @@ class RearActivity : Activity() {
     }
 
     private fun reloadThemeAndRender() {
+        syncManualOffsetsFromPrefs()
         theme = ThemeManager.palette(prefs.getThemeId())
+        applyCurrentThemeAndRender()
+    }
+
+    private fun applyCurrentThemeAndRender() {
         ThemeManager.applySystemBars(this, theme)
         outerRoot.setBackgroundColor(theme.bg)
         applySafePadding()
@@ -628,32 +654,36 @@ class RearActivity : Activity() {
         val tabs = RearTab.entries
         tabs.forEachIndexed { idx, tab ->
             val selected = tab == activeTab
-            val chip = TextView(this).apply {
-                typeface = Typeface.MONOSPACE
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
-                includeFontPadding = false
-                maxLines = 1
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-                text = tab.shortLabel
-                gravity = Gravity.CENTER
+            val iconKind = when (tab) {
+                RearTab.OVERVIEW -> RearIconKind.OVERVIEW
+                RearTab.MUSIC -> RearIconKind.MUSIC
+                RearTab.CALENDAR -> RearIconKind.CALENDAR
+                RearTab.ALARMS -> RearIconKind.ALARM
+            }
+            val iconColor = if (selected) theme.accent else theme.textSecondary
+            val chip = FrameLayout(this).apply {
                 isFocusable = true
-                setPadding(dp(2), 0, dp(2), 0)
+                isClickable = true
+                contentDescription = tab.shortLabel
                 background = if (selected) {
                     GradientDrawable().apply {
                         setColor(theme.pressed)
                         setStroke((1.5f * density).toInt().coerceAtLeast(1), theme.accent)
-                        cornerRadius = 4 * density
+                        cornerRadius = 5 * density
                     }
                 } else {
                     ThemeManager.chipDrawable(theme, density)
                 }
-                setTextColor(if (selected) theme.accent else theme.textSecondary)
-                layoutParams = LinearLayout.LayoutParams(0, dp(26), 1f).apply {
-                    if (idx < tabs.lastIndex) marginEnd = dp(3)
+                layoutParams = LinearLayout.LayoutParams(0, dp(28), 1f).apply {
+                    if (idx < tabs.lastIndex) marginEnd = dp(4)
                 }
                 setOnClickListener { switchTab(tab) }
             }
+            val iv = ImageView(this).apply {
+                setImageDrawable(RearIconDrawable(iconKind, iconColor, dp(16)))
+                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            }
+            chip.addView(iv)
             tabRow.addView(chip)
         }
     }
@@ -744,28 +774,39 @@ class RearActivity : Activity() {
             setOnClickListener { switchTab(RearTab.ALARMS) }
         }
         val nextAlarm = alarms.firstOrNull() ?: AlarmReader.readNextAlarm(this)
+        val alarmIcon = ImageView(this).apply {
+            setImageDrawable(
+                RearIconDrawable(
+                    RearIconKind.ALARM,
+                    if (nextAlarm != null) theme.accent else theme.textMuted,
+                    dp(14)
+                )
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                marginEnd = dp(6)
+            }
+        }
+        alarmCard.addView(alarmIcon)
         if (nextAlarm != null) {
             val hm = AlarmReader.formatAlarmTime(nextAlarm.triggerMillis, ruLocale)
             val day = AlarmReader.formatAlarmDay(nextAlarm.triggerMillis, nowMs, ruLocale)
             val cd = AlarmReader.formatCountdown(nextAlarm.triggerMillis, nowMs)
-            alarmCard.addView(dpText("БУД", 8.5f, theme.textMuted).apply {
-                setPadding(0, 0, dp(6), 0)
-            })
             alarmCard.addView(dpText("$hm · $day", 11f, theme.textPrimary, singleLine = true).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             alarmCard.addView(dpText(cd, 9.5f, theme.accent, singleLine = true))
         } else {
-            alarmCard.addView(dpText("БУД · активных нет", 10f, theme.textMuted, singleLine = true))
+            alarmCard.addView(dpText("Нет активных", 10f, theme.textMuted, singleLine = true))
         }
         contentBox.addView(alarmCard)
 
-        // Compact Calendar Upcoming Card
+        // Compact Calendar Upcoming Card (crisp icon + upcoming events)
         val calCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             isFocusable = true
             background = ThemeManager.chipDrawable(theme, density)
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -778,21 +819,34 @@ class RearActivity : Activity() {
                 }
             }
         }
-        calCard.addView(dpText("КАЛЕНДАРЬ", 8.5f, theme.textMuted).apply {
-            setPadding(0, 0, 0, dp(2))
+        calCard.addView(ImageView(this).apply {
+            setImageDrawable(
+                RearIconDrawable(
+                    RearIconKind.CALENDAR,
+                    if (upcomingEvents.isNotEmpty()) theme.accent else theme.textMuted,
+                    dp(14)
+                )
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                marginEnd = dp(6)
+            }
         })
+        val calCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
         when {
             !CalendarReader.hasPermission(this) -> {
-                calCard.addView(dpText("[ Выдать доступ к календарю ]", 10f, theme.warn, singleLine = true))
+                calCol.addView(dpText("Выдать доступ к календарю", 10f, theme.warn, singleLine = true))
             }
             upcomingEvents.isEmpty() -> {
-                calCard.addView(dpText("Ближайших событий нет", 10f, theme.textSecondary, singleLine = true))
+                calCol.addView(dpText("Ближайших событий нет", 10f, theme.textSecondary, singleLine = true))
             }
             else -> {
                 val maxEv = if (nowPlaying != null) 2 else 3
                 upcomingEvents.take(maxEv).forEach { ev ->
                     val timeLbl = CalendarReader.formatEventTimeLabel(ev, nowMs, ruLocale)
-                    calCard.addView(
+                    calCol.addView(
                         dpText("$timeLbl · ${ev.title}", 10f, theme.textPrimary, singleLine = true).apply {
                             setPadding(0, dp(1), 0, dp(1))
                         }
@@ -800,6 +854,7 @@ class RearActivity : Activity() {
                 }
             }
         }
+        calCard.addView(calCol)
         contentBox.addView(calCard)
     }
 
@@ -965,7 +1020,7 @@ class RearActivity : Activity() {
         })
         contentBox.addView(ctrlRow)
 
-        // Volume row: [-]  ГРОМ XX%  [+]
+        // Volume row: [-]  [icon] XX%  [+]
         val volRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -974,10 +1029,20 @@ class RearActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        val volLabel = dpText("ГРОМ ${volumePercent}%", 10f, theme.textSecondary, singleLine = true).apply {
+        val volCenter = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        volCenter.addView(ImageView(this).apply {
+            setImageDrawable(RearIconDrawable(RearIconKind.VOLUME, theme.textSecondary, dp(14)))
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                marginEnd = dp(5)
+            }
+        })
+        val volLabel = dpText("${volumePercent}%", 10.5f, theme.textSecondary, singleLine = true)
+        volCenter.addView(volLabel)
+
         volRow.addView(TextView(this).apply {
             typeface = Typeface.MONOSPACE
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
@@ -990,10 +1055,10 @@ class RearActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(30))
             setOnClickListener {
                 volumePercent = MediaControllerHelper.adjustVolume(this@RearActivity, -1)
-                volLabel.text = "ГРОМ ${volumePercent}%"
+                volLabel.text = "${volumePercent}%"
             }
         })
-        volRow.addView(volLabel)
+        volRow.addView(volCenter)
         volRow.addView(TextView(this).apply {
             typeface = Typeface.MONOSPACE
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
@@ -1006,7 +1071,7 @@ class RearActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(30))
             setOnClickListener {
                 volumePercent = MediaControllerHelper.adjustVolume(this@RearActivity, +1)
-                volLabel.text = "ГРОМ ${volumePercent}%"
+                volLabel.text = "${volumePercent}%"
             }
         })
         contentBox.addView(volRow)
