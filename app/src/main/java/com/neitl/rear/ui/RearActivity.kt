@@ -7,8 +7,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -207,30 +209,36 @@ class RearActivity : Activity() {
         outerRoot.addView(contentScroll)
         setContentView(outerRoot)
 
-        ViewCompat.setOnApplyWindowInsetsListener(outerRoot) { view, insets ->
-            val safe = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            insetLeft = safe.left
-            insetTop = safe.top
-            insetRight = safe.right
-            insetBottom = safe.bottom
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val raw = view.rootWindowInsets
-                val tr = raw?.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
-                val br = raw?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
-                val tl = raw?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
-                val bl = raw?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
-                // Arc inset = r * (1 - cos(45°)) ≈ 0.293 * r, capped cleanly so tiny screen keeps max area
-                cornerInsetRight = computeCornerInsetPx(maxOf(tr, br))
-                cornerInsetTop = computeCornerInsetPx(maxOf(tl, tr))
-                cornerInsetBottom = computeCornerInsetPx(maxOf(bl, br))
+        ViewCompat.setOnApplyWindowInsetsListener(outerRoot) { _, insets ->
+            if (isSecondaryDisplay()) {
+                // HyperOS 3 leaves stale Display 0 WindowInsets attached after `am display move-stack`.
+                // Always read the real secondary Display object's cutout and rounded corners instead.
+                refreshSecondaryDisplayInsets()
+            } else {
+                val safe = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                insetLeft = safe.left
+                insetTop = safe.top
+                insetRight = safe.right
+                insetBottom = safe.bottom
+                cornerInsetRight = 0
+                cornerInsetTop = 0
+                cornerInsetBottom = 0
             }
             applySafePadding()
             insets
         }
+        refreshSecondaryDisplayInsets()
         ViewCompat.requestApplyInsets(outerRoot)
+        applySafePadding()
+        renderUI()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyImmersiveIfSecondaryDisplay()
+        refreshSecondaryDisplayInsets()
         applySafePadding()
         renderUI()
     }
@@ -254,6 +262,7 @@ class RearActivity : Activity() {
     override fun onResume() {
         super.onResume()
         applyImmersiveIfSecondaryDisplay()
+        refreshSecondaryDisplayInsets()
         if (isSecondaryDisplay()) {
             notifyKeeperVisibility(true)
         }
@@ -324,17 +333,73 @@ class RearActivity : Activity() {
         }
     }
 
-    private fun isSecondaryDisplay(): Boolean {
+    private fun currentDisplayId(): Int {
         return try {
-            val did = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 display?.displayId ?: Display.DEFAULT_DISPLAY
             } else {
                 @Suppress("DEPRECATION")
                 windowManager.defaultDisplay.displayId
             }
-            did != Display.DEFAULT_DISPLAY
         } catch (_: Throwable) {
-            false
+            Display.DEFAULT_DISPLAY
+        }
+    }
+
+    private fun currentDisplayObject(): Display? {
+        val did = currentDisplayId()
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        return dm?.getDisplay(did) ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+    }
+
+    private fun isSecondaryDisplay(): Boolean = currentDisplayId() != Display.DEFAULT_DISPLAY
+
+    private fun refreshSecondaryDisplayInsets() {
+        if (!isSecondaryDisplay()) return
+        val d = currentDisplayObject() ?: return
+
+        var cutL = 0
+        var cutT = 0
+        var cutR = 0
+        var cutB = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            d.cutout?.let { c ->
+                cutL = c.safeInsetLeft
+                cutT = c.safeInsetTop
+                cutR = c.safeInsetRight
+                cutB = c.safeInsetBottom
+            }
+        }
+
+        // Xiaomi 17 Pro rear display (904x572) fallback if Display.cutout is stripped by ROM
+        val dm = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        d.getRealMetrics(dm)
+        if (cutL == 0 && cutT == 0 && cutR == 0 && cutB == 0 &&
+            dm.widthPixels == 904 && dm.heightPixels == 572
+        ) {
+            cutL = 260
+        }
+
+        insetLeft = cutL
+        insetTop = cutT
+        insetRight = cutR
+        insetBottom = cutB
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val tr = d.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+            val br = d.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
+            val tl = d.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+            val bl = d.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+            val fallbackR = if (dm.widthPixels == 904 && dm.heightPixels == 572) 101 else 0
+            cornerInsetRight = computeCornerInsetPx(maxOf(tr, br).takeIf { it > 0 } ?: fallbackR)
+            cornerInsetTop = computeCornerInsetPx(maxOf(tl, tr).takeIf { it > 0 } ?: fallbackR)
+            cornerInsetBottom = computeCornerInsetPx(maxOf(bl, br).takeIf { it > 0 } ?: fallbackR)
         }
     }
 
