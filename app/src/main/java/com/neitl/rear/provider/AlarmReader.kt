@@ -20,14 +20,59 @@ data class AlarmEntry(
 
 object AlarmReader {
 
-    private const val MAX_DUMP_BYTES = 256 * 1024
+    private const val MAX_DUMP_BYTES = 512 * 1024
+
+    /**
+     * System/vendor packages that abuse AlarmManager.setAlarmClock() as a Doze-bypass
+     * background wake timer rather than a real user alarm clock.
+     */
+    private val IGNORED_NON_CLOCK_PACKAGES = setOf(
+        "com.miui.securitycenter",
+        "com.miui.powerkeeper",
+        "com.miui.guardprovider",
+        "com.xiaomi.xmsf",
+        "com.xiaomi.finddevice",
+        "com.android.systemui",
+        "android"
+    )
+
     private val ALARM_CLOCK_TRIGGER_REGEX =
         Regex("AlarmClockInfo\\{[^}]*triggerTime=(\\d{10,16})[^}]*\\}", RegexOption.IGNORE_CASE)
     private val DUMPSYS_NEXT_ALARM_REGEX =
         Regex("Next alarm clock.*?triggerTime=(\\d{10,16})", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
     /**
-     * Fast main-thread safe read of the next scheduled system alarm clock.
+     * Matches Android 13+/HyperOS 3 `dumpsys alarm` blocks:
+     * ```
+     * Alarm clock:
+     *   triggerTime=2026-12-27 05:50:00.000
+     *   showIntent=PendingIntent{391c473: PendingIntentRecord{2dddf30 com.android.deskclock startActivity}}
+     * ```
+     */
+    private val HYPEROS_ALARM_BLOCK_REGEX = Regex(
+        """Alarm clock:\s*\r?\n\s*triggerTime=(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?)\s*\r?\n\s*showIntent=([^\r\n]+)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PENDING_INTENT_RECORD_REGEX = Regex(
+        """PendingIntentRecord\{[0-9a-fA-F]+\s+([A-Za-z0-9_.]+)\s+([A-Za-z]+)\}"""
+    )
+
+    internal fun isLikelyRealAlarmClock(packageName: String?, intentType: String? = null): Boolean {
+        if (!packageName.isNullOrBlank() && packageName in IGNORED_NON_CLOCK_PACKAGES) {
+            return false
+        }
+        // Real user alarm clocks open an Activity UI (`startActivity`); background services/broadcasts are Doze workarounds
+        if (!intentType.isNullOrBlank() &&
+            !intentType.equals("startActivity", ignoreCase = true)
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Fast main-thread safe read of the next scheduled real system alarm clock.
+     * Filters out MIUI/HyperOS system apps (like com.miui.securitycenter) that abuse setAlarmClock().
      */
     fun readNextAlarm(context: Context): AlarmEntry? {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return null
@@ -38,11 +83,12 @@ object AlarmReader {
         } ?: return null
         if (info.triggerTime <= 0L) return null
         val pkg = info.showIntent?.creatorPackage
+        if (!isLikelyRealAlarmClock(pkg)) return null
         return AlarmEntry(triggerMillis = info.triggerTime, sourcePackage = pkg)
     }
 
     /**
-     * Reads all discoverable scheduled alarm clocks (combines AlarmManager.nextAlarmClock
+     * Reads all discoverable scheduled real alarm clocks (combines AlarmManager.nextAlarmClock
      * with optional Shizuku `dumpsys alarm` inspection off the main thread).
      */
     fun readAllAlarms(
@@ -60,7 +106,8 @@ object AlarmReader {
             val dump = runBoundedDumpsysAlarm()
             if (!dump.isNullOrEmpty()) {
                 for (entry in parseDumpsysAlarmClocks(dump, nowMillis)) {
-                    if (!results.containsKey(entry.triggerMillis)) {
+                    val existing = results[entry.triggerMillis]
+                    if (existing == null || (existing.sourcePackage == null && entry.sourcePackage != null)) {
                         results[entry.triggerMillis] = entry
                     }
                 }
@@ -93,23 +140,56 @@ object AlarmReader {
 
     internal fun parseDumpsysAlarmClocks(
         dumpText: String,
-        nowMillis: Long
+        nowMillis: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
     ): List<AlarmEntry> {
         if (dumpText.isBlank()) return emptyList()
-        val found = LinkedHashSet<Long>()
-        ALARM_CLOCK_TRIGGER_REGEX.findAll(dumpText).forEach { m ->
-            val ts = m.groupValues.getOrNull(1)?.toLongOrNull()
-            if (ts != null && ts >= nowMillis - 60_000L) {
-                found.add(ts)
+        val found = LinkedHashMap<Long, AlarmEntry>()
+
+        // 1. Modern Android 13+/HyperOS 3 `Alarm clock:` blocks with formatted timestamp & PendingIntentRecord
+        val fmtMillis = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
+            this.timeZone = timeZone
+        }
+        val fmtSec = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+            this.timeZone = timeZone
+        }
+        HYPEROS_ALARM_BLOCK_REGEX.findAll(dumpText).forEach { m ->
+            val rawTime = m.groupValues[1].trim()
+            val rawIntent = m.groupValues[2].trim()
+            val piMatch = PENDING_INTENT_RECORD_REGEX.find(rawIntent)
+            val pkg = piMatch?.groupValues?.getOrNull(1)
+            val intentType = piMatch?.groupValues?.getOrNull(2)
+            if (!isLikelyRealAlarmClock(pkg, intentType)) return@forEach
+
+            val parsedMs = try {
+                if (rawTime.contains('.')) fmtMillis.parse(rawTime)?.time else fmtSec.parse(rawTime)?.time
+            } catch (_: Exception) {
+                null
+            }
+            if (parsedMs != null && parsedMs >= nowMillis - 60_000L) {
+                if (!found.containsKey(parsedMs)) {
+                    found[parsedMs] = AlarmEntry(triggerMillis = parsedMs, sourcePackage = pkg)
+                }
             }
         }
-        DUMPSYS_NEXT_ALARM_REGEX.findAll(dumpText).forEach { m ->
-            val ts = m.groupValues.getOrNull(1)?.toLongOrNull()
-            if (ts != null && ts >= nowMillis - 60_000L) {
-                found.add(ts)
+
+        // 2. Legacy epoch-millis formats (fallback for older Android builds)
+        if (found.isEmpty()) {
+            ALARM_CLOCK_TRIGGER_REGEX.findAll(dumpText).forEach { m ->
+                val ts = m.groupValues.getOrNull(1)?.toLongOrNull()
+                if (ts != null && ts >= nowMillis - 60_000L && !found.containsKey(ts)) {
+                    found[ts] = AlarmEntry(triggerMillis = ts)
+                }
+            }
+            DUMPSYS_NEXT_ALARM_REGEX.findAll(dumpText).forEach { m ->
+                val ts = m.groupValues.getOrNull(1)?.toLongOrNull()
+                if (ts != null && ts >= nowMillis - 60_000L && !found.containsKey(ts)) {
+                    found[ts] = AlarmEntry(triggerMillis = ts)
+                }
             }
         }
-        return found.sorted().map { AlarmEntry(triggerMillis = it) }
+
+        return found.values.sortedBy { it.triggerMillis }
     }
 
     internal fun formatAlarmTime(

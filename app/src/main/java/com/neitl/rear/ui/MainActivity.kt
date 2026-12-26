@@ -212,14 +212,36 @@ class MainActivity : Activity() {
         }
         val nowMs = System.currentTimeMillis()
         val nextAlarm = AlarmReader.readNextAlarm(this)
-        if (nextAlarm != null) {
+        val alarmStatusLine = if (nextAlarm != null) {
             val hm = AlarmReader.formatAlarmTime(nextAlarm.triggerMillis, ruLocale)
             val day = AlarmReader.formatAlarmDay(nextAlarm.triggerMillis, nowMs, ruLocale)
             val cd = AlarmReader.formatCountdown(nextAlarm.triggerMillis, nowMs)
             val src = AlarmReader.friendlySourceName(nextAlarm.sourcePackage)
-            container.addView(infoLine("⏰ Будильник: $hm ($day, $cd) — $src", theme.textPrimary))
+            infoLine("⏰ Будильник: $hm ($day, $cd) — $src", theme.textPrimary)
         } else {
-            container.addView(infoLine("⏰ Будильник: активных нет", theme.textMuted))
+            infoLine("⏰ Будильник: проверка...", theme.textMuted)
+        }
+        container.addView(alarmStatusLine)
+        if (!bgExecutor.isShutdown) {
+            bgExecutor.execute {
+                val allAlarms = AlarmReader.readAllAlarms(this, nowMs, allowShizukuDump = true)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val first = allAlarms.firstOrNull()
+                    if (first != null) {
+                        val hm = AlarmReader.formatAlarmTime(first.triggerMillis, ruLocale)
+                        val day = AlarmReader.formatAlarmDay(first.triggerMillis, nowMs, ruLocale)
+                        val cd = AlarmReader.formatCountdown(first.triggerMillis, nowMs)
+                        val src = AlarmReader.friendlySourceName(first.sourcePackage)
+                        val extra = if (allAlarms.size > 1) " (всего ${allAlarms.size})" else ""
+                        alarmStatusLine.text = "⏰ Будильник: $hm ($day, $cd) — $src$extra"
+                        alarmStatusLine.setTextColor(theme.textPrimary)
+                    } else {
+                        alarmStatusLine.text = "⏰ Будильник: активных нет"
+                        alarmStatusLine.setTextColor(theme.textMuted)
+                    }
+                }
+            }
         }
 
         val calStatusLine = infoLine(
