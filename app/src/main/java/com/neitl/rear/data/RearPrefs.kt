@@ -105,7 +105,7 @@ class RearPrefs(
     }
 
     fun cycleSafeOffsetDp(edge: String): Int {
-        val steps = listOf(0, 32, 64, 96, 128)
+        val steps = listOf(0, 8, 16, 24, 32, 40, 48, 56, 64)
         val cur = getSafeOffsetDp(edge)
         val next = steps.firstOrNull { it > cur } ?: 0
         sp.edit().putInt("offset_$edge", next).commit()
