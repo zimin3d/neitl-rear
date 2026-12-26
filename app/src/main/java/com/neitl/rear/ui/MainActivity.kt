@@ -28,6 +28,7 @@ import com.neitl.rear.update.RearUpdater
 import com.neitl.rear.update.ReleaseInfo
 import com.neitl.rear.update.UpdateCheckResult
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuProvider
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -55,6 +56,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            ShizukuProvider.enableMultiProcessSupport(true)
+        } catch (_: Throwable) {
+        }
         prefs = RearPrefs(this)
         syncIncomingTheme()
         Shizuku.addRequestPermissionResultListener(shizukuPermListener)
@@ -287,10 +292,12 @@ class MainActivity : Activity() {
         val offsetRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         offsetRow1.addView(halfButton("Сверху: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_TOP)}dp", true) {
             prefs.cycleSafeOffsetDp(RearPrefs.EDGE_TOP)
+            notifyRearPrefsChanged()
             render()
         })
         offsetRow1.addView(halfButton("Снизу: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_BOTTOM)}dp", false) {
             prefs.cycleSafeOffsetDp(RearPrefs.EDGE_BOTTOM)
+            notifyRearPrefsChanged()
             render()
         })
         container.addView(offsetRow1)
@@ -298,10 +305,12 @@ class MainActivity : Activity() {
         val offsetRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         offsetRow2.addView(halfButton("Слева: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_LEFT)}dp", true) {
             prefs.cycleSafeOffsetDp(RearPrefs.EDGE_LEFT)
+            notifyRearPrefsChanged()
             render()
         })
         offsetRow2.addView(halfButton("Справа: +${prefs.getSafeOffsetDp(RearPrefs.EDGE_RIGHT)}dp", false) {
             prefs.cycleSafeOffsetDp(RearPrefs.EDGE_RIGHT)
+            notifyRearPrefsChanged()
             render()
         })
         container.addView(offsetRow2)
@@ -460,8 +469,24 @@ class MainActivity : Activity() {
             val mark = if (id == theme.id) "● " else "  "
             container.addView(actionButton("$mark${id.label}") {
                 prefs.setThemeId(id)
+                notifyRearPrefsChanged()
                 render()
             })
+        }
+    }
+
+    private fun notifyRearPrefsChanged() {
+        try {
+            sendBroadcast(
+                Intent(RearActivity.ACTION_SYNC_PREFS)
+                    .setPackage(packageName)
+                    .putExtra(ThemeManager.EXTRA_THEME, prefs.getThemeId().id)
+                    .putExtra(RearActivity.EXTRA_OFF_L, prefs.getSafeOffsetDp(RearPrefs.EDGE_LEFT))
+                    .putExtra(RearActivity.EXTRA_OFF_T, prefs.getSafeOffsetDp(RearPrefs.EDGE_TOP))
+                    .putExtra(RearActivity.EXTRA_OFF_R, prefs.getSafeOffsetDp(RearPrefs.EDGE_RIGHT))
+                    .putExtra(RearActivity.EXTRA_OFF_B, prefs.getSafeOffsetDp(RearPrefs.EDGE_BOTTOM))
+            )
+        } catch (_: Throwable) {
         }
     }
 

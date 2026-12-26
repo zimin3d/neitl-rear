@@ -19,7 +19,21 @@ class RearPrefs(private val sp: SharedPreferences) {
 
     constructor(context: Context) : this(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    )
+    ) {
+        migrateLegacyOffsetsIfNeeded()
+    }
+
+    private fun migrateLegacyOffsetsIfNeeded() {
+        if (sp.getInt(KEY_OFFSET_SCHEMA, 0) < CURRENT_OFFSET_SCHEMA) {
+            sp.edit()
+                .putInt("offset_$EDGE_LEFT", 0)
+                .putInt("offset_$EDGE_TOP", 0)
+                .putInt("offset_$EDGE_RIGHT", 0)
+                .putInt("offset_$EDGE_BOTTOM", 0)
+                .putInt(KEY_OFFSET_SCHEMA, CURRENT_OFFSET_SCHEMA)
+                .apply()
+        }
+    }
 
     fun getThemeId(): ThemeId = ThemeId.fromId(sp.getString(KEY_THEME, ThemeId.OLED.id))
 
@@ -61,6 +75,8 @@ class RearPrefs(private val sp: SharedPreferences) {
         private const val KEY_TAB = "active_tab"
         private const val KEY_AUTO_KEEP = "auto_keep_on_rear"
         private const val KEY_KEEPER_LOG = "last_keeper_log"
+        private const val KEY_OFFSET_SCHEMA = "offset_schema_version"
+        private const val CURRENT_OFFSET_SCHEMA = 2
 
         const val EDGE_TOP = "top"
         const val EDGE_BOTTOM = "bottom"

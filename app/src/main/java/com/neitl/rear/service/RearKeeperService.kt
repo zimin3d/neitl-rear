@@ -24,6 +24,7 @@ import com.neitl.rear.display.PanelLocation
 import com.neitl.rear.display.RearDisplayHelper
 import com.neitl.rear.ui.MainActivity
 import com.neitl.rear.ui.RearActivity
+import rikka.shizuku.ShizukuProvider
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,6 +108,10 @@ class RearKeeperService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            ShizukuProvider.enableMultiProcessSupport(true)
+        } catch (_: Throwable) {
+        }
         isRunning = true
         prefs = RearPrefs(this)
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager

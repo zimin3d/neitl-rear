@@ -46,6 +46,8 @@ import com.neitl.rear.provider.CalendarReader
 import com.neitl.rear.provider.MediaControllerHelper
 import com.neitl.rear.provider.NowPlayingInfo
 import com.neitl.rear.service.RearKeeperService
+import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuProvider
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -102,8 +104,32 @@ class RearActivity : Activity() {
     private var cornerInsetTop = 0
     private var cornerInsetBottom = 0
 
+    private var manualOffsetL = 0
+    private var manualOffsetT = 0
+    private var manualOffsetR = 0
+    private var manualOffsetB = 0
+
+    private val shizukuBinderListener = Shizuku.OnBinderReceivedListener {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                reloadDataAndRender()
+            }
+        }
+    }
+
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_SYNC_PREFS) {
+                intent.getStringExtra(ThemeManager.EXTRA_THEME)?.takeIf { it.isNotBlank() }?.let {
+                    prefs.setThemeId(ThemeId.fromId(it))
+                }
+                if (intent.hasExtra(EXTRA_OFF_L)) manualOffsetL = intent.getIntExtra(EXTRA_OFF_L, 0)
+                if (intent.hasExtra(EXTRA_OFF_T)) manualOffsetT = intent.getIntExtra(EXTRA_OFF_T, 0)
+                if (intent.hasExtra(EXTRA_OFF_R)) manualOffsetR = intent.getIntExtra(EXTRA_OFF_R, 0)
+                if (intent.hasExtra(EXTRA_OFF_B)) manualOffsetB = intent.getIntExtra(EXTRA_OFF_B, 0)
+                reloadThemeAndRender()
+                return
+            }
             reloadDataAndRender()
         }
     }
@@ -155,7 +181,14 @@ class RearActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            ShizukuProvider.enableMultiProcessSupport(false)
+            Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
+            ShizukuProvider.requestBinderForNonProviderProcess(this)
+        } catch (_: Throwable) {
+        }
         prefs = RearPrefs(this)
+        syncManualOffsetsFromPrefs()
         intent?.getStringExtra(ThemeManager.EXTRA_THEME)?.takeIf { it.isNotBlank() }?.let {
             prefs.setThemeId(ThemeId.fromId(it))
         }
@@ -274,6 +307,7 @@ class RearActivity : Activity() {
                 addAction(Intent.ACTION_TIME_CHANGED)
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
                 addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
+                addAction(ACTION_SYNC_PREFS)
             }
             ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiverRegistered = true
@@ -318,6 +352,10 @@ class RearActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        try {
+            Shizuku.removeBinderReceivedListener(shizukuBinderListener)
+        } catch (_: Throwable) {
+        }
         unregisterMediaListeners()
         bgExecutor.shutdownNow()
     }
@@ -414,17 +452,36 @@ class RearActivity : Activity() {
         }
     }
 
+    private fun syncManualOffsetsFromPrefs() {
+        manualOffsetL = prefs.getSafeOffsetDp(RearPrefs.EDGE_LEFT)
+        manualOffsetT = prefs.getSafeOffsetDp(RearPrefs.EDGE_TOP)
+        manualOffsetR = prefs.getSafeOffsetDp(RearPrefs.EDGE_RIGHT)
+        manualOffsetB = prefs.getSafeOffsetDp(RearPrefs.EDGE_BOTTOM)
+    }
+
     private fun applySafePadding() {
         val secondary = isSecondaryDisplay()
-        val padL = if (insetLeft > 0) insetLeft + dp(6) else dp(10)
-        val padT = maxOf(insetTop, if (secondary) cornerInsetTop else 0) + dp(if (secondary) 4 else 10)
-        val padR = maxOf(insetRight, if (secondary) cornerInsetRight else 0) + dp(if (secondary) 6 else 10)
-        val padB = maxOf(insetBottom, if (secondary) cornerInsetBottom else 0) + dp(if (secondary) 4 else 10)
+        val padL = if (insetLeft > 0) insetLeft + dp(if (secondary) 2 else 6) else dp(10)
+        val padT = if (secondary) {
+            maxOf(insetTop, (cornerInsetTop * 0.72f).toInt())
+        } else {
+            insetTop + dp(10)
+        }
+        val padR = if (secondary) {
+            maxOf(insetRight, (cornerInsetRight * 0.65f).toInt())
+        } else {
+            insetRight + dp(10)
+        }
+        val padB = if (secondary) {
+            maxOf(insetBottom, (cornerInsetBottom * 0.72f).toInt())
+        } else {
+            insetBottom + dp(10)
+        }
 
-        val extraL = dp(prefs.getSafeOffsetDp(RearPrefs.EDGE_LEFT))
-        val extraT = dp(prefs.getSafeOffsetDp(RearPrefs.EDGE_TOP))
-        val extraR = dp(prefs.getSafeOffsetDp(RearPrefs.EDGE_RIGHT))
-        val extraB = dp(prefs.getSafeOffsetDp(RearPrefs.EDGE_BOTTOM))
+        val extraL = dp(manualOffsetL)
+        val extraT = dp(manualOffsetT)
+        val extraR = dp(manualOffsetR)
+        val extraB = dp(manualOffsetB)
         outerRoot.setPadding(padL + extraL, padT + extraT, padR + extraR, padB + extraB)
     }
 
@@ -1315,6 +1372,11 @@ class RearActivity : Activity() {
 
     companion object {
         private const val REQ_CALENDAR = 2001
+        const val ACTION_SYNC_PREFS = "com.neitl.rear.ACTION_SYNC_PREFS"
+        const val EXTRA_OFF_L = "off_l"
+        const val EXTRA_OFF_T = "off_t"
+        const val EXTRA_OFF_R = "off_r"
+        const val EXTRA_OFF_B = "off_b"
 
         /**
          * Safe linear inset from a circular display corner of radius [radiusPx]:
