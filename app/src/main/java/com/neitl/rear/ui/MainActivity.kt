@@ -317,11 +317,24 @@ class MainActivity : Activity() {
 
         // 4. Preview & Shizuku Auto-Show on Rear Display
         val targetDisplayId = rear?.displayId ?: 1
+        val shizukuReady = RearDisplayHelper.hasShizukuPermission()
         container.addView(sectionLabel("ЗАПУСК И АВТОПОКАЗ НА 2-М ЭКРАНЕ"))
 
         if (!RearDisplayHelper.isShizukuAvailable()) {
-            container.addView(infoLine("● Shizuku не запущен — запустите Shizuku для работы на 2-м экране", theme.warn))
-        } else if (!RearDisplayHelper.hasShizukuPermission()) {
+            container.addView(infoLine("● Shizuku не запущен — запустите Shizuku по Wi-Fi (без ПК)", theme.warn))
+            val shizukuRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            shizukuRow.addView(halfButton("Открыть Shizuku", true) {
+                openShizukuApp()
+            })
+            shizukuRow.addView(halfButton("Беспров. отладка", false) {
+                openDeveloperSettings()
+            })
+            container.addView(shizukuRow)
+            container.addView(infoLine(
+                "  Для запуска без ПК: Для разработчиков → Беспроводная отладка (ВКЛ) → Shizuku → Запустить.",
+                theme.textMuted
+            ))
+        } else if (!shizukuReady) {
             container.addView(infoLine("● Shizuku запущен, требуется выдать доступ", theme.warn))
             container.addView(actionButton("[ Выдать доступ в Shizuku ]") {
                 try {
@@ -385,58 +398,96 @@ class MainActivity : Activity() {
                 }
                 render()
             })
+        }
 
-            val stockStatusLine = infoLine("  Штатная заставка Xiaomi: проверка...", theme.textMuted)
-            container.addView(stockStatusLine)
-            val stockRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            stockRow.addView(halfButton("Убрать штатную", true) {
-                bgExecutor.execute {
-                    val res = RearDisplayHelper.disableStockRearAppViaShizuku()
-                    runOnUiThread {
-                        res.fold(
-                            onSuccess = { msg ->
-                                prefs.setAutoKeepOnRear(true)
-                                try {
-                                    RearKeeperService.start(this, showNow = true)
-                                } catch (_: Throwable) {
-                                }
-                                Toast.makeText(this, "$msg · запускаю NEITL Rear", Toast.LENGTH_SHORT).show()
-                            },
-                            onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
-                        )
-                        render()
-                    }
+        // Stock Xiaomi rear screensaver control — ALWAYS visible (even when Shizuku is stopped!)
+        container.addView(sectionLabel("ШТАТНАЯ ЗАСТАВКА XIAOMI"))
+        val stockInstalledLocal = RearDisplayHelper.isStockRearInstalledLocally(this)
+        val stockStatusLine = infoLine(
+            when {
+                !shizukuReady && !stockInstalledLocal ->
+                    "● Штатная заставка скрыта, Shizuku выключен — запустите Shizuku, чтобы вернуть её или включить NEITL Rear"
+                !shizukuReady && stockInstalledLocal ->
+                    "● Штатная заставка Xiaomi: активна (работает даже без Shizuku)"
+                else -> "  Штатная заставка Xiaomi: проверка..."
+            },
+            if (!shizukuReady && !stockInstalledLocal) theme.danger
+            else if (!shizukuReady) theme.accent
+            else theme.textMuted
+        )
+        container.addView(stockStatusLine)
+
+        val stockRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        stockRow.addView(halfButton("Убрать штатную", true) {
+            if (!RearDisplayHelper.hasShizukuPermission()) {
+                Toast.makeText(
+                    this,
+                    "Сначала запустите Shizuku (по Wi-Fi без ПК), затем нажмите ещё раз",
+                    Toast.LENGTH_LONG
+                ).show()
+                openShizukuApp()
+                return@halfButton
+            }
+            bgExecutor.execute {
+                val res = RearDisplayHelper.disableStockRearAppViaShizuku()
+                runOnUiThread {
+                    res.fold(
+                        onSuccess = { msg ->
+                            prefs.setAutoKeepOnRear(true)
+                            try {
+                                RearKeeperService.start(this, showNow = true)
+                            } catch (_: Throwable) {
+                            }
+                            Toast.makeText(this, "$msg · запускаю NEITL Rear", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
+                    )
+                    render()
                 }
-            })
-            stockRow.addView(halfButton("Вернуть штатную", false) {
-                bgExecutor.execute {
-                    val res = RearDisplayHelper.restoreStockRearAppViaShizuku()
-                    runOnUiThread {
-                        res.fold(
-                            onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() },
-                            onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
-                        )
-                        render()
-                    }
+            }
+        })
+        stockRow.addView(halfButton("Вернуть стандартную", false) {
+            if (!RearDisplayHelper.hasShizukuPermission()) {
+                Toast.makeText(
+                    this,
+                    "Для возврата стандартной заставки запустите Shizuku (по Wi-Fi без ПК) и нажмите «Вернуть стандартную»",
+                    Toast.LENGTH_LONG
+                ).show()
+                openShizukuApp()
+                return@halfButton
+            }
+            bgExecutor.execute {
+                val res = RearDisplayHelper.restoreStockRearAppViaShizuku()
+                runOnUiThread {
+                    res.fold(
+                        onSuccess = { msg ->
+                            prefs.setAutoKeepOnRear(false)
+                            RearKeeperService.stop(this)
+                            Toast.makeText(this, "$msg · автопоказ NEITL остановлен", Toast.LENGTH_LONG).show()
+                        },
+                        onFailure = { err -> Toast.makeText(this, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show() }
+                    )
+                    render()
                 }
-            })
-            container.addView(stockRow)
-            container.addView(infoLine(
-                "  Скрывает subscreencenter для user 0 (обратимо в 1 клик). Без этого HyperOS возвращает штатную заставку при блокировке и двойном тапе.",
-                theme.textMuted
-            ))
-            if (!bgExecutor.isShutdown) {
-                bgExecutor.execute {
-                    val disabled = RearDisplayHelper.isStockRearDisabledViaShizuku()
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        stockStatusLine.text = if (disabled) {
-                            "● Штатная заставка Xiaomi: скрыта (NEITL Rear главный на 2-м экране)"
-                        } else {
-                            "● Штатная заставка Xiaomi: АКТИВНА — нажмите «Убрать штатную»"
-                        }
-                        stockStatusLine.setTextColor(if (disabled) theme.accent else theme.warn)
+            }
+        })
+        container.addView(stockRow)
+        container.addView(infoLine(
+            "  «Вернуть стандартную» восстанавливает штатный задний экран Xiaomi и останавливает NEITL Rear.",
+            theme.textMuted
+        ))
+
+        if (shizukuReady && !bgExecutor.isShutdown) {
+            bgExecutor.execute {
+                val disabled = RearDisplayHelper.isStockRearDisabledViaShizuku()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    stockStatusLine.text = if (disabled) {
+                        "● Штатная заставка Xiaomi: скрыта (NEITL Rear главный на 2-м экране)"
+                    } else {
+                        "● Штатная заставка Xiaomi: активна (нажмите «Убрать штатную» для NEITL Rear)"
                     }
+                    stockStatusLine.setTextColor(if (disabled) theme.accent else theme.warn)
                 }
             }
         }
@@ -473,6 +524,32 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Тема применена: ${id.label}", Toast.LENGTH_SHORT).show()
                 render()
             })
+        }
+    }
+
+    private fun openShizukuApp() {
+        val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (launch != null) {
+            try {
+                startActivity(launch)
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        Toast.makeText(this, "Откройте приложение Shizuku вручную", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openDeveloperSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (i in candidates) {
+            try {
+                startActivity(i)
+                return
+            } catch (_: Throwable) {
+            }
         }
     }
 

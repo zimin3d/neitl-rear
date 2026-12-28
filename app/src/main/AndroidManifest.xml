@@ -13,6 +13,8 @@
 
     <queries>
         <package android:name="com.neitl.clock" />
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.xiaomi.subscreencenter" />
         <intent>
             <action android:name="android.intent.action.SHOW_ALARMS" />
         </intent>

@@ -326,6 +326,20 @@ object RearDisplayHelper {
     }
 
     /**
+     * Checks locally via PackageManager (works even when Shizuku is NOT running) whether
+     * `com.xiaomi.subscreencenter` is currently installed/visible for user 0.
+     */
+    fun isStockRearInstalledLocally(context: Context): Boolean {
+        return try {
+            @Suppress("DEPRECATION")
+            val info = context.packageManager.getPackageInfo(STOCK_SUBSCREEN_PKG, 0)
+            info.applicationInfo?.enabled != false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
      * Returns true if `com.xiaomi.subscreencenter` is either uninstalled for user 0
      * or suspended for user 0.
      */
