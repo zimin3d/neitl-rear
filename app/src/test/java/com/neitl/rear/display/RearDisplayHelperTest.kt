@@ -4,6 +4,8 @@ import android.view.Display
 import com.neitl.rear.data.RearTab
 import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.MediaControllerHelper
+import com.neitl.rear.provider.NotificationStore
+import com.neitl.rear.provider.RearNotificationItem
 import com.neitl.rear.ui.RearActivity
 import com.neitl.rear.ui.ThemeId
 import com.neitl.rear.ui.ThemeManager
@@ -62,8 +64,9 @@ class RearDisplayHelperTest {
 
     @Test
     fun includesMusicTabAndFormatsMediaHelpers() {
-        assertEquals(4, RearTab.entries.size)
+        assertEquals(5, RearTab.entries.size)
         assertEquals(RearTab.MUSIC, RearTab.fromId("music"))
+        assertEquals(RearTab.NOTIFICATIONS, RearTab.fromId("notifications"))
         assertEquals("Яндекс Музыка", MediaControllerHelper.friendlyPlayerName("ru.yandex.music"))
         assertEquals("VK Музыка", MediaControllerHelper.friendlyPlayerName("com.uma.musicvk"))
         assertEquals("Spotify", MediaControllerHelper.friendlyPlayerName("com.spotify.music"))
@@ -191,5 +194,53 @@ class RearDisplayHelperTest {
         assertEquals(1, alarms.size)
         assertEquals("com.android.deskclock", alarms[0].sourcePackage)
         assertEquals("06:50", AlarmReader.formatAlarmTime(alarms[0].triggerMillis, timeZone = tz))
+    }
+
+    @Test
+    fun filtersAndSerializesRearNotifications() {
+        val allowed = setOf("org.telegram.messenger", "ru.sberbankmobile")
+        // Selected-only mode allows Telegram, blocks WhatsApp, blocks ongoing/media/self
+        assertEquals(
+            true,
+            NotificationStore.shouldInclude(
+                packageName = "org.telegram.messenger",
+                isOngoing = false,
+                isGroupSummary = false,
+                isMediaStyle = false,
+                hasVisibleText = true,
+                onlySelectedApps = true,
+                allowedPackages = allowed
+            )
+        )
+        assertEquals(
+            false,
+            NotificationStore.shouldInclude(
+                packageName = "com.whatsapp",
+                isOngoing = false,
+                isGroupSummary = false,
+                isMediaStyle = false,
+                hasVisibleText = true,
+                onlySelectedApps = true,
+                allowedPackages = allowed
+            )
+        )
+        assertEquals(
+            false,
+            NotificationStore.shouldInclude(
+                packageName = "com.miui.securitycenter",
+                isOngoing = false,
+                isGroupSummary = false,
+                isMediaStyle = false,
+                hasVisibleText = true,
+                onlySelectedApps = false,
+                allowedPackages = emptySet()
+            )
+        )
+
+        val items = listOf(
+            RearNotificationItem("k1", "org.telegram.messenger", "Telegram", "Иван", "Привет!", 1798300000000L)
+        )
+        val roundTrip = NotificationStore.deserialize(NotificationStore.serialize(items))
+        assertEquals(items, roundTrip)
     }
 }

@@ -153,6 +153,8 @@ class RearKeeperService : Service() {
         }
         if (intent?.action == ACTION_SHOW_NOW) {
             launchRearNow(reason = "manual", forceWake = true, ignoreCooldown = true)
+        } else if (intent?.action == ACTION_WAKE_FOR_NOTIF) {
+            launchRearNow(reason = "notif_wake", forceWake = true, ignoreCooldown = false)
         }
         if (prefs.isAutoKeepOnRear()) {
             scheduleKeepAlive()
@@ -353,6 +355,7 @@ class RearKeeperService : Service() {
         private const val KEEPALIVE_INTERVAL_MS = 5000L
 
         const val ACTION_SHOW_NOW = "com.neitl.rear.ACTION_SHOW_NOW"
+        const val ACTION_WAKE_FOR_NOTIF = "com.neitl.rear.ACTION_WAKE_FOR_NOTIF"
         const val ACTION_STOP = "com.neitl.rear.ACTION_STOP"
         const val ACTION_REAR_VISIBILITY = "com.neitl.rear.ACTION_REAR_VISIBILITY"
         const val EXTRA_VISIBLE = "visible"
@@ -364,6 +367,13 @@ class RearKeeperService : Service() {
         fun start(context: Context, showNow: Boolean = false) {
             val i = Intent(context, RearKeeperService::class.java).apply {
                 if (showNow) action = ACTION_SHOW_NOW
+            }
+            ContextCompat.startForegroundService(context, i)
+        }
+
+        fun wakeForNotification(context: Context) {
+            val i = Intent(context, RearKeeperService::class.java).apply {
+                action = ACTION_WAKE_FOR_NOTIF
             }
             ContextCompat.startForegroundService(context, i)
         }

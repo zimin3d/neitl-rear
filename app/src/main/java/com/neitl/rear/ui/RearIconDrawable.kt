@@ -11,9 +11,11 @@ import android.graphics.drawable.Drawable
 enum class RearIconKind {
     OVERVIEW,
     MUSIC,
+    BELL,
     CALENDAR,
     ALARM,
-    VOLUME
+    VOLUME,
+    CLOSE
 }
 
 /**
@@ -56,9 +58,11 @@ class RearIconDrawable(
         when (kind) {
             RearIconKind.OVERVIEW -> drawOverviewGrid(canvas, cx, cy, s, sw)
             RearIconKind.MUSIC -> drawMusicNote(canvas, cx, cy, s, sw)
+            RearIconKind.BELL -> drawBell(canvas, cx, cy, s)
             RearIconKind.CALENDAR -> drawCalendar(canvas, cx, cy, s, sw)
             RearIconKind.ALARM -> drawAlarmClock(canvas, cx, cy, s)
             RearIconKind.VOLUME -> drawVolume(canvas, cx, cy, s)
+            RearIconKind.CLOSE -> drawClose(canvas, cx, cy, s)
         }
     }
 
@@ -111,6 +115,40 @@ class RearIconDrawable(
         canvas.drawOval(rect, fillPaint)
         rect.set(rightStemX - rx * 1.75f, rightHeadY - ry, rightStemX + sw * 0.35f, rightHeadY + ry)
         canvas.drawOval(rect, fillPaint)
+    }
+
+    private fun drawBell(canvas: Canvas, cx: Float, cy: Float, s: Float) {
+        val topY = cy - s * 0.30f
+        val baseY = cy + s * 0.20f
+        val halfW = s * 0.31f
+        val neckW = s * 0.21f
+
+        // Classic clean bell dome + flared rim
+        path.reset()
+        path.moveTo(cx - halfW, baseY)
+        path.lineTo(cx - neckW, baseY - s * 0.12f)
+        path.cubicTo(
+            cx - neckW, topY,
+            cx + neckW, topY,
+            cx + neckW, baseY - s * 0.12f
+        )
+        path.lineTo(cx + halfW, baseY)
+        path.close()
+        canvas.drawPath(path, strokePaint)
+
+        // Top loop nub
+        canvas.drawLine(cx, topY - s * 0.08f, cx, topY - s * 0.01f, strokePaint)
+
+        // Clapper arc at bottom
+        val clapR = s * 0.09f
+        rect.set(cx - clapR, baseY - clapR * 0.2f, cx + clapR, baseY + clapR * 1.4f)
+        canvas.drawArc(rect, 15f, 150f, false, strokePaint)
+    }
+
+    private fun drawClose(canvas: Canvas, cx: Float, cy: Float, s: Float) {
+        val d = s * 0.24f
+        canvas.drawLine(cx - d, cy - d, cx + d, cy + d, strokePaint)
+        canvas.drawLine(cx + d, cy - d, cx - d, cy + d, strokePaint)
     }
 
     private fun drawCalendar(canvas: Canvas, cx: Float, cy: Float, s: Float, sw: Float) {

@@ -9,6 +9,7 @@ import java.util.Properties
 enum class RearTab(val id: String, val shortLabel: String) {
     OVERVIEW("overview", "ОБЗ"),
     MUSIC("music", "МУЗ"),
+    NOTIFICATIONS("notifications", "УВЕД"),
     CALENDAR("calendar", "КАЛ"),
     ALARMS("alarms", "БУД");
 
@@ -43,9 +44,9 @@ class RearPrefs(
     }
 
     /**
-     * Reads theme and manual offsets directly from the cross-process properties file
-     * so `RearActivity` (`:rear` process) never sees stale in-memory SharedPreferences
-     * after `MainActivity` changes theme or offsets.
+     * Reads theme, offsets, and notification preferences directly from the cross-process
+     * properties file so `RearActivity` (`:rear` process) never sees stale in-memory
+     * SharedPreferences after `MainActivity` changes settings.
      */
     private fun readSyncProps(): Properties? {
         val f = syncFile ?: return null
@@ -62,12 +63,21 @@ class RearPrefs(
     private fun writeSyncFile() {
         val f = syncFile ?: return
         try {
+            val allowed = sp.getStringSet(KEY_NOTIF_ALLOWED_PKGS, emptySet())
+                ?.filter { it.isNotBlank() }
+                ?.sorted()
+                ?.joinToString(",")
+                .orEmpty()
             val props = Properties().apply {
                 setProperty(KEY_THEME, sp.getString(KEY_THEME, ThemeId.OLED.id) ?: ThemeId.OLED.id)
                 setProperty("offset_$EDGE_LEFT", sp.getInt("offset_$EDGE_LEFT", 0).toString())
                 setProperty("offset_$EDGE_TOP", sp.getInt("offset_$EDGE_TOP", 0).toString())
                 setProperty("offset_$EDGE_RIGHT", sp.getInt("offset_$EDGE_RIGHT", 0).toString())
                 setProperty("offset_$EDGE_BOTTOM", sp.getInt("offset_$EDGE_BOTTOM", 0).toString())
+                setProperty(KEY_NOTIF_ONLY_SELECTED, sp.getBoolean(KEY_NOTIF_ONLY_SELECTED, false).toString())
+                setProperty(KEY_NOTIF_ALLOWED_PKGS, allowed)
+                setProperty(KEY_NOTIF_WAKE_REAR, sp.getBoolean(KEY_NOTIF_WAKE_REAR, true).toString())
+                setProperty(KEY_NOTIF_HIDE_TEXT, sp.getBoolean(KEY_NOTIF_HIDE_TEXT, false).toString())
             }
             val tmp = File(f.parentFile, "$SYNC_FILE_NAME.tmp")
             tmp.outputStream().use { props.store(it, null) }
@@ -125,6 +135,55 @@ class RearPrefs(
         sp.edit().putString(KEY_KEEPER_LOG, status).apply()
     }
 
+    fun isNotifOnlySelected(): Boolean {
+        val fileVal = readSyncProps()?.getProperty(KEY_NOTIF_ONLY_SELECTED)
+        if (fileVal != null) return fileVal.toBoolean()
+        return sp.getBoolean(KEY_NOTIF_ONLY_SELECTED, false)
+    }
+
+    fun setNotifOnlySelected(onlySelected: Boolean) {
+        sp.edit().putBoolean(KEY_NOTIF_ONLY_SELECTED, onlySelected).commit()
+        writeSyncFile()
+    }
+
+    fun getNotifAllowedPackages(): Set<String> {
+        val fileVal = readSyncProps()?.getProperty(KEY_NOTIF_ALLOWED_PKGS)
+        if (fileVal != null) {
+            return fileVal.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }
+        return sp.getStringSet(KEY_NOTIF_ALLOWED_PKGS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun setNotifAllowedPackages(packages: Set<String>) {
+        sp.edit().putStringSet(KEY_NOTIF_ALLOWED_PKGS, packages.toSet()).commit()
+        writeSyncFile()
+    }
+
+    fun isNotifWakeRear(): Boolean {
+        val fileVal = readSyncProps()?.getProperty(KEY_NOTIF_WAKE_REAR)
+        if (fileVal != null) return fileVal.toBoolean()
+        return sp.getBoolean(KEY_NOTIF_WAKE_REAR, true)
+    }
+
+    fun setNotifWakeRear(enabled: Boolean) {
+        sp.edit().putBoolean(KEY_NOTIF_WAKE_REAR, enabled).commit()
+        writeSyncFile()
+    }
+
+    fun isNotifHideText(): Boolean {
+        val fileVal = readSyncProps()?.getProperty(KEY_NOTIF_HIDE_TEXT)
+        if (fileVal != null) return fileVal.toBoolean()
+        return sp.getBoolean(KEY_NOTIF_HIDE_TEXT, false)
+    }
+
+    fun setNotifHideText(hidden: Boolean) {
+        sp.edit().putBoolean(KEY_NOTIF_HIDE_TEXT, hidden).commit()
+        writeSyncFile()
+    }
+
     companion object {
         const val PREFS_NAME = "neitl_rear_prefs"
         private const val SYNC_FILE_NAME = "rear_sync.properties"
@@ -134,6 +193,11 @@ class RearPrefs(
         private const val KEY_KEEPER_LOG = "last_keeper_log"
         private const val KEY_OFFSET_SCHEMA = "offset_schema_version"
         private const val CURRENT_OFFSET_SCHEMA = 2
+
+        private const val KEY_NOTIF_ONLY_SELECTED = "notif_only_selected"
+        private const val KEY_NOTIF_ALLOWED_PKGS = "notif_allowed_pkgs"
+        private const val KEY_NOTIF_WAKE_REAR = "notif_wake_rear"
+        private const val KEY_NOTIF_HIDE_TEXT = "notif_hide_text"
 
         const val EDGE_TOP = "top"
         const val EDGE_BOTTOM = "bottom"

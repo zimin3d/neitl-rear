@@ -2,6 +2,7 @@ package com.neitl.rear.ui
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
@@ -23,7 +24,9 @@ import com.neitl.rear.display.RearDisplayHelper
 import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.CalendarReader
 import com.neitl.rear.provider.MediaControllerHelper
+import com.neitl.rear.provider.NotificationStore
 import com.neitl.rear.service.RearKeeperService
+import com.neitl.rear.service.RearNotificationListener
 import com.neitl.rear.update.RearUpdater
 import com.neitl.rear.update.ReleaseInfo
 import com.neitl.rear.update.UpdateCheckResult
@@ -270,6 +273,48 @@ class MainActivity : Activity() {
                 }
             }
         }
+
+        // 2b. Rear-screen Notifications & Per-App Filter
+        container.addView(sectionLabel("УВЕДОМЛЕНИЯ НА 2-М ЭКРАНЕ"))
+        val activeNotifs = NotificationStore.load(this)
+        val onlySelected = prefs.isNotifOnlySelected()
+        val allowedPkgs = prefs.getNotifAllowedPackages()
+        val filterDesc = if (onlySelected) {
+            "только выбранные (${allowedPkgs.size} прил.)"
+        } else {
+            "все приложения (кроме системного шума)"
+        }
+        container.addView(infoLine(
+            if (notifGranted) "● Активных: ${activeNotifs.size} · фильтр: $filterDesc"
+            else "● Выдайте доступ к уведомлениям выше, чтобы показывать сообщения",
+            if (notifGranted) theme.accent else theme.warn
+        ))
+        container.addView(actionButton(
+            if (onlySelected) "[ Выбрать приложения (выбрано: ${allowedPkgs.size}) ]"
+            else "[ Выбрать приложения (сейчас: все) ]"
+        ) {
+            showNotificationAppPicker()
+        })
+        val notifOptRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val wakeOn = prefs.isNotifWakeRear()
+        val hideOn = prefs.isNotifHideText()
+        notifOptRow.addView(halfButton(
+            if (wakeOn) "Подсветка: ВКЛ" else "Подсветка: ВЫКЛ",
+            true
+        ) {
+            prefs.setNotifWakeRear(!wakeOn)
+            notifyRearPrefsChanged()
+            render()
+        })
+        notifOptRow.addView(halfButton(
+            if (hideOn) "Текст: скрыт" else "Текст: виден",
+            false
+        ) {
+            prefs.setNotifHideText(!hideOn)
+            notifyRearPrefsChanged()
+            render()
+        })
+        container.addView(notifOptRow)
 
         // 3. Displays & Camera Safe-Zone Offsets
         val displays = RearDisplayHelper.listDisplays(this)
@@ -527,6 +572,91 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showNotificationAppPicker() {
+        val currentAllowed = prefs.getNotifAllowedPackages()
+        val pm = packageManager
+        val pkgToLabel = LinkedHashMap<String, String>()
+
+        // 1. All launchable installed apps
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolved = try {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(mainIntent, 0)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        for (ri in resolved) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == packageName) continue
+            val lbl = ri.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: pkg.substringAfterLast('.')
+            pkgToLabel.putIfAbsent(pkg, lbl)
+        }
+
+        // 2. Also include any already-selected packages or currently active notification senders
+        val extraPkgs = currentAllowed + NotificationStore.load(this).map { it.packageName }
+        for (pkg in extraPkgs) {
+            if (pkg == packageName || pkgToLabel.containsKey(pkg)) continue
+            val lbl = try {
+                val ai = pm.getApplicationInfo(pkg, 0)
+                pm.getApplicationLabel(ai).toString().trim().takeUnless { it.isEmpty() }
+                    ?: pkg.substringAfterLast('.')
+            } catch (_: Throwable) {
+                pkg.substringAfterLast('.')
+            }
+            pkgToLabel[pkg] = lbl
+        }
+
+        val entries = pkgToLabel.entries.sortedWith(
+            compareByDescending<Map.Entry<String, String>> { it.key in currentAllowed }
+                .thenByDescending { it.key in PRIORITY_NOTIF_PACKAGES }
+                .thenBy { it.value.lowercase(ruLocale) }
+        )
+
+        if (entries.isEmpty()) {
+            Toast.makeText(this, "Не удалось получить список приложений", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val labels = entries.map { "${it.value} (${it.key.substringAfterLast('.')})" }.toTypedArray()
+        val pkgs = entries.map { it.key }
+        val checked = BooleanArray(entries.size) { idx -> pkgs[idx] in currentAllowed }
+
+        AlertDialog.Builder(this)
+            .setTitle("Уведомления на 2-м экране")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Сохранить") { _, _ ->
+                val chosen = LinkedHashSet<String>()
+                for (i in pkgs.indices) {
+                    if (checked[i]) chosen.add(pkgs[i])
+                }
+                prefs.setNotifAllowedPackages(chosen)
+                prefs.setNotifOnlySelected(chosen.isNotEmpty())
+                RearNotificationListener.requestRefresh(this)
+                notifyRearPrefsChanged()
+                val msg = if (chosen.isNotEmpty()) {
+                    "Выбрано приложений: ${chosen.size}"
+                } else {
+                    "Включён режим: все приложения"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                render()
+            }
+            .setNeutralButton("Все приложения") { _, _ ->
+                prefs.setNotifOnlySelected(false)
+                RearNotificationListener.requestRefresh(this)
+                notifyRearPrefsChanged()
+                Toast.makeText(this, "Показываются уведомления всех приложений", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun openShizukuApp() {
         val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
         if (launch != null) {
@@ -700,5 +830,24 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_SHIZUKU = 1001
         private const val REQ_CALENDAR = 1002
+
+        private val PRIORITY_NOTIF_PACKAGES = setOf(
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "com.whatsapp",
+            "ru.oneme.app",
+            "com.vkontakte.android",
+            "com.viber.voip",
+            "com.android.mms",
+            "com.google.android.apps.messaging",
+            "ru.sberbankmobile",
+            "com.idamob.tinkoff.android",
+            "ru.alfabank.mobile.android",
+            "ru.vtb24.mobilebanking.android",
+            "ru.yandex.mail",
+            "com.google.android.gm",
+            "com.ozon.app.android",
+            "com.wildberries.ru"
+        )
     }
 }

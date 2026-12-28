@@ -44,8 +44,11 @@ import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.CalendarEvent
 import com.neitl.rear.provider.CalendarReader
 import com.neitl.rear.provider.MediaControllerHelper
+import com.neitl.rear.provider.NotificationStore
 import com.neitl.rear.provider.NowPlayingInfo
+import com.neitl.rear.provider.RearNotificationItem
 import com.neitl.rear.service.RearKeeperService
+import com.neitl.rear.service.RearNotificationListener
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuProvider
 import java.text.SimpleDateFormat
@@ -88,6 +91,7 @@ class RearActivity : Activity() {
     private var upcomingEvents: List<CalendarEvent> = emptyList()
     private var monthEvents: List<CalendarEvent> = emptyList()
     private var alarms: List<AlarmEntry> = emptyList()
+    private var notifications: List<RearNotificationItem> = emptyList()
     private var nowPlaying: NowPlayingInfo? = null
     private var volumePercent: Int = 0
     private var receiverRegistered = false
@@ -120,15 +124,25 @@ class RearActivity : Activity() {
 
     private val prefsSyncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != ACTION_SYNC_PREFS) return
-            intent.getStringExtra(ThemeManager.EXTRA_THEME)?.takeIf { it.isNotBlank() }?.let {
-                theme = ThemeManager.palette(ThemeId.fromId(it))
+            when (intent?.action) {
+                ACTION_SYNC_PREFS -> {
+                    intent.getStringExtra(ThemeManager.EXTRA_THEME)?.takeIf { it.isNotBlank() }?.let {
+                        theme = ThemeManager.palette(ThemeId.fromId(it))
+                    }
+                    if (intent.hasExtra(EXTRA_OFF_L)) manualOffsetL = intent.getIntExtra(EXTRA_OFF_L, 0)
+                    if (intent.hasExtra(EXTRA_OFF_T)) manualOffsetT = intent.getIntExtra(EXTRA_OFF_T, 0)
+                    if (intent.hasExtra(EXTRA_OFF_R)) manualOffsetR = intent.getIntExtra(EXTRA_OFF_R, 0)
+                    if (intent.hasExtra(EXTRA_OFF_B)) manualOffsetB = intent.getIntExtra(EXTRA_OFF_B, 0)
+                    notifications = NotificationStore.load(this@RearActivity)
+                    applyCurrentThemeAndRender()
+                }
+                RearNotificationListener.ACTION_NOTIFICATIONS_UPDATED -> {
+                    notifications = NotificationStore.load(this@RearActivity)
+                    if (!isFinishing && !isDestroyed) {
+                        renderUI()
+                    }
+                }
             }
-            if (intent.hasExtra(EXTRA_OFF_L)) manualOffsetL = intent.getIntExtra(EXTRA_OFF_L, 0)
-            if (intent.hasExtra(EXTRA_OFF_T)) manualOffsetT = intent.getIntExtra(EXTRA_OFF_T, 0)
-            if (intent.hasExtra(EXTRA_OFF_R)) manualOffsetR = intent.getIntExtra(EXTRA_OFF_R, 0)
-            if (intent.hasExtra(EXTRA_OFF_B)) manualOffsetB = intent.getIntExtra(EXTRA_OFF_B, 0)
-            applyCurrentThemeAndRender()
         }
     }
 
@@ -271,12 +285,16 @@ class RearActivity : Activity() {
         applySafePadding()
         renderUI()
 
-        // Keep theme/offset sync active even while Display 1 is paused/asleep
+        // Keep theme/offset/notification sync active even while Display 1 is paused/asleep
         if (!prefsSyncRegistered) {
+            val syncFilter = IntentFilter().apply {
+                addAction(ACTION_SYNC_PREFS)
+                addAction(RearNotificationListener.ACTION_NOTIFICATIONS_UPDATED)
+            }
             ContextCompat.registerReceiver(
                 this,
                 prefsSyncReceiver,
-                IntentFilter(ACTION_SYNC_PREFS),
+                syncFilter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             prefsSyncRegistered = true
@@ -525,17 +543,20 @@ class RearActivity : Activity() {
         val m = viewMonth
         nowPlaying = MediaControllerHelper.readNowPlaying(this)
         volumePercent = MediaControllerHelper.getVolumePercent(this)
+        notifications = NotificationStore.load(this)
         scheduleMediaTickerIfNeeded()
         bgExecutor.execute {
             val now = System.currentTimeMillis()
             val up = CalendarReader.getUpcomingEvents(this, now, daysAhead = 14, limit = 8)
             val mo = CalendarReader.getMonthEvents(this, y, m)
             val al = AlarmReader.readAllAlarms(this, now, allowShizukuDump = true)
+            val notifs = NotificationStore.load(this)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 upcomingEvents = up
                 monthEvents = mo
                 alarms = al
+                notifications = notifs
                 renderUI()
             }
         }
@@ -643,6 +664,7 @@ class RearActivity : Activity() {
         when (activeTab) {
             RearTab.OVERVIEW -> renderOverview()
             RearTab.MUSIC -> renderMusic()
+            RearTab.NOTIFICATIONS -> renderNotifications()
             RearTab.CALENDAR -> renderCalendar()
             RearTab.ALARMS -> renderAlarms()
         }
@@ -657,11 +679,19 @@ class RearActivity : Activity() {
             val iconKind = when (tab) {
                 RearTab.OVERVIEW -> RearIconKind.OVERVIEW
                 RearTab.MUSIC -> RearIconKind.MUSIC
+                RearTab.NOTIFICATIONS -> RearIconKind.BELL
                 RearTab.CALENDAR -> RearIconKind.CALENDAR
                 RearTab.ALARMS -> RearIconKind.ALARM
             }
-            val iconColor = if (selected) theme.accent else theme.textSecondary
-            val chip = FrameLayout(this).apply {
+            val unread = if (tab == RearTab.NOTIFICATIONS) notifications.size else 0
+            val iconColor = when {
+                selected -> theme.accent
+                unread > 0 -> theme.accent
+                else -> theme.textSecondary
+            }
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
                 isFocusable = true
                 isClickable = true
                 contentDescription = tab.shortLabel
@@ -675,15 +705,21 @@ class RearActivity : Activity() {
                     ThemeManager.chipDrawable(theme, density)
                 }
                 layoutParams = LinearLayout.LayoutParams(0, dp(28), 1f).apply {
-                    if (idx < tabs.lastIndex) marginEnd = dp(4)
+                    if (idx < tabs.lastIndex) marginEnd = dp(3)
                 }
                 setOnClickListener { switchTab(tab) }
             }
             val iv = ImageView(this).apply {
-                setImageDrawable(RearIconDrawable(iconKind, iconColor, dp(16)))
-                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+                setImageDrawable(RearIconDrawable(iconKind, iconColor, dp(15)))
+                layoutParams = LinearLayout.LayoutParams(dp(15), dp(15))
             }
             chip.addView(iv)
+            if (unread > 0) {
+                val badgeText = if (unread > 9) "9+" else unread.toString()
+                chip.addView(dpText(badgeText, 8.5f, theme.accent, singleLine = true).apply {
+                    setPadding(dp(2), 0, 0, 0)
+                })
+            }
             tabRow.addView(chip)
         }
     }
@@ -756,6 +792,54 @@ class RearActivity : Activity() {
                 mainHandler.postDelayed({ refreshMediaStateAndRender() }, 250L)
             })
             contentBox.addView(musicMini)
+        }
+
+        // Latest notification strip on Overview (when unread notifications exist)
+        notifications.firstOrNull()?.let { topNotif ->
+            val hideText = prefs.isNotifHideText()
+            val notifCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isFocusable = true
+                background = ThemeManager.chipDrawable(theme, density)
+                setPadding(dp(8), dp(5), dp(8), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(4)
+                }
+                setOnClickListener { switchTab(RearTab.NOTIFICATIONS) }
+            }
+            notifCard.addView(ImageView(this).apply {
+                setImageDrawable(RearIconDrawable(RearIconKind.BELL, theme.accent, dp(14)))
+                layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                    marginEnd = dp(6)
+                }
+            })
+            val notifCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val headline = if (topNotif.title.equals(topNotif.appName, ignoreCase = true)) {
+                topNotif.title
+            } else {
+                "${topNotif.appName} · ${topNotif.title}"
+            }
+            notifCol.addView(dpText(headline, 10f, theme.textPrimary, singleLine = true))
+            val subLine = when {
+                hideText -> "Новое уведомление"
+                topNotif.text.isNotEmpty() -> topNotif.text
+                else -> timeFmt.format(Date(topNotif.postTime))
+            }
+            notifCol.addView(dpText(subLine, 9f, theme.textSecondary, singleLine = true))
+            notifCard.addView(notifCol)
+            if (notifications.size > 1) {
+                notifCard.addView(dpText("+${notifications.size - 1}", 9.5f, theme.accent, singleLine = true).apply {
+                    setPadding(dp(6), 0, 0, 0)
+                })
+            }
+            contentBox.addView(notifCard)
         }
 
         // Compact 1-line Next Alarm Card
@@ -1141,6 +1225,121 @@ class RearActivity : Activity() {
         }
         box.addView(iv)
         return box
+    }
+
+    // -------------------------------------------------------------------------
+    // TAB 3: УВЕД (Filtered Real-Time Notifications + Dismiss / Clear All)
+    // -------------------------------------------------------------------------
+    private fun renderNotifications() {
+        val density = resources.displayMetrics.density
+        val hasAccess = MediaControllerHelper.hasNotificationAccess(this)
+        if (!hasAccess) {
+            contentBox.addView(dpText("Нет доступа к уведомлениям", 10.5f, theme.warn))
+            contentBox.addView(dpText("Выдайте доступ в приложении NEITL Rear", 9.5f, theme.textSecondary).apply {
+                setPadding(0, dp(2), 0, dp(4))
+            })
+            contentBox.addView(smallButton("[ Доступ к уведомлениям ]") {
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Throwable) {
+                }
+            })
+            return
+        }
+
+        val hideText = prefs.isNotifHideText()
+        if (notifications.isEmpty()) {
+            val emptyBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ThemeManager.chipDrawable(theme, density)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+            }
+            emptyBox.addView(dpText("Новых уведомлений нет", 11f, theme.textSecondary))
+            val filterHint = if (prefs.isNotifOnlySelected()) {
+                "Фильтр: выбрано ${prefs.getNotifAllowedPackages().size} прил."
+            } else {
+                "Приходят от всех приложений"
+            }
+            emptyBox.addView(dpText(filterHint, 9f, theme.textMuted).apply {
+                setPadding(0, dp(3), 0, 0)
+            })
+            contentBox.addView(emptyBox)
+            return
+        }
+
+        // Header bar: count + Clear All button
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
+        }
+        topBar.addView(dpText("Уведомлений: ${notifications.size}", 9.5f, theme.textMuted, singleLine = true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        topBar.addView(navChip("Очистить") {
+            RearNotificationListener.requestClearAll(this)
+            notifications = emptyList()
+            renderUI()
+        })
+        contentBox.addView(topBar)
+
+        notifications.forEach { item ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+                background = ThemeManager.chipDrawable(theme, density)
+                setPadding(dp(7), dp(5), dp(5), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(4)
+                }
+            }
+            val bodyCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val metaTime = if (item.postTime > 0L) " · ${timeFmt.format(Date(item.postTime))}" else ""
+            bodyCol.addView(dpText("${item.appName}$metaTime", 8.5f, theme.accent, singleLine = true))
+            if (!item.title.equals(item.appName, ignoreCase = true) || hideText) {
+                bodyCol.addView(dpText(item.title, 10.5f, theme.textPrimary, singleLine = true).apply {
+                    setPadding(0, dp(1), 0, 0)
+                })
+            }
+            if (!hideText && item.text.isNotEmpty()) {
+                bodyCol.addView(TextView(this).apply {
+                    typeface = Typeface.MONOSPACE
+                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f)
+                    includeFontPadding = false
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    text = item.text
+                    setTextColor(theme.textSecondary)
+                    setPadding(0, dp(1), 0, 0)
+                })
+            }
+            card.addView(bodyCol)
+
+            val dismissBtn = FrameLayout(this).apply {
+                isFocusable = true
+                isClickable = true
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                    marginStart = dp(4)
+                }
+                setOnClickListener {
+                    RearNotificationListener.requestDismiss(this@RearActivity, item.key)
+                    notifications = notifications.filterNot { it.key == item.key }
+                    renderUI()
+                }
+            }
+            dismissBtn.addView(ImageView(this).apply {
+                setImageDrawable(RearIconDrawable(RearIconKind.CLOSE, theme.textMuted, dp(13)))
+                layoutParams = FrameLayout.LayoutParams(dp(13), dp(13), Gravity.CENTER)
+            })
+            card.addView(dismissBtn)
+            contentBox.addView(card)
+        }
     }
 
     // -------------------------------------------------------------------------
