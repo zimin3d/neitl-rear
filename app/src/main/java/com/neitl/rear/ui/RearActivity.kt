@@ -1144,7 +1144,7 @@ class RearActivity : Activity() {
     }
 
     // -------------------------------------------------------------------------
-    // TAB 3: КАЛ (Full Month Grid fits cleanly inside 152dp + scrollable events)
+    // TAB 3: КАЛ (Full 5-6 week grid + selected day info fit on 1 screen without scroll)
     // -------------------------------------------------------------------------
     private fun renderCalendar() {
         if (!CalendarReader.hasPermission(this)) {
@@ -1157,10 +1157,10 @@ class RearActivity : Activity() {
         val navRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(3))
+            setPadding(0, 0, 0, dp(2))
         }
         val btnPrev = navChip("‹") { shiftMonth(-1) }
-        val titleTv = dpText("${monthShortNames[viewMonth]} $viewYear", 10.5f, theme.textPrimary, singleLine = true).apply {
+        val titleTv = dpText("${monthShortNames[viewMonth]} $viewYear", 10f, theme.textPrimary, singleLine = true).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -1182,17 +1182,16 @@ class RearActivity : Activity() {
         // Weekday header
         val dowRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(1))
         }
         weekDaysShort.forEachIndexed { idx, dName ->
-            dowRow.addView(dpText(dName, 8.5f, if (idx >= 5) theme.warn else theme.textMuted, singleLine = true).apply {
+            dowRow.addView(dpText(dName, 8f, if (idx >= 5) theme.warn else theme.textMuted, singleLine = true).apply {
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(0, dp(13), 1f)
+                layoutParams = LinearLayout.LayoutParams(0, dp(11), 1f)
             })
         }
         contentBox.addView(dowRow)
 
-        // Days grid (compact 19dp cells so all 5-6 weeks fit visibly without clipping!)
+        // Adaptive compact row height so both 5-week and 6-week months + day info fit with zero scrolling
         val todayCal = Calendar.getInstance()
         val isCurrentMonth = todayCal.get(Calendar.YEAR) == viewYear &&
             todayCal.get(Calendar.MONTH) == viewMonth
@@ -1200,6 +1199,8 @@ class RearActivity : Activity() {
 
         val markedDays = CalendarReader.eventDaysInMonth(monthEvents, viewYear, viewMonth)
         val cells = CalendarReader.buildMonthGrid(viewYear, viewMonth)
+        val weekCount = (cells.size / 7).coerceAtLeast(1)
+        val cellHeightDp = if (weekCount >= 6) 14 else 16
 
         for (rowStart in cells.indices step 7) {
             val weekRow = LinearLayout(this).apply {
@@ -1209,12 +1210,12 @@ class RearActivity : Activity() {
                 val day = cells.getOrNull(rowStart + col)
                 val cellView = TextView(this).apply {
                     typeface = Typeface.MONOSPACE
-                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9f)
                     includeFontPadding = false
                     maxLines = 1
                     gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(0, dp(19), 1f).apply {
-                        setMargins(dp(1), 0, dp(1), dp(1))
+                    layoutParams = LinearLayout.LayoutParams(0, dp(cellHeightDp), 1f).apply {
+                        setMargins(dp(1), 0, dp(1), 0)
                     }
                     if (day != null) {
                         val hasEv = day in markedDays
@@ -1251,26 +1252,27 @@ class RearActivity : Activity() {
             contentBox.addView(weekRow)
         }
 
-        // Selected day events list
+        // Compact selected day events bar (fits visibly below grid without scrolling)
         val dayEvents = CalendarReader.eventsForDay(monthEvents, viewYear, viewMonth, selectedDay)
+        val dayPrefix = "${selectedDay.toString().padStart(2, '0')}.${(viewMonth + 1).toString().padStart(2, '0')}"
         val listBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = ThemeManager.chipDrawable(theme, density)
-            setPadding(dp(7), dp(4), dp(7), dp(4))
+            setPadding(dp(6), dp(3), dp(6), dp(3))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(3)
+                topMargin = dp(2)
             }
         }
-        listBox.addView(dpText("День $selectedDay.${(viewMonth + 1).toString().padStart(2, '0')}:", 9f, theme.textMuted))
         if (dayEvents.isEmpty()) {
-            listBox.addView(dpText("Событий нет", 9.5f, theme.textSecondary, singleLine = true))
+            listBox.addView(dpText("$dayPrefix · Событий нет", 9f, theme.textSecondary, singleLine = true))
         } else {
-            dayEvents.forEach { ev ->
+            dayEvents.forEachIndexed { idx, ev ->
                 val hm = if (ev.allDay) "Весь день" else timeFmt.format(Date(ev.beginMillis))
-                listBox.addView(dpText("$hm · ${ev.title}", 9.5f, theme.textPrimary, singleLine = true))
+                val line = if (idx == 0) "$dayPrefix · $hm ${ev.title}" else "$hm · ${ev.title}"
+                listBox.addView(dpText(line, 9f, theme.textPrimary, singleLine = true))
             }
         }
         contentBox.addView(listBox)
@@ -1388,7 +1390,7 @@ class RearActivity : Activity() {
         setTextColor(theme.textPrimary)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
-            dp(22)
+            dp(19)
         ).apply {
             marginStart = dp(2)
             marginEnd = dp(2)
