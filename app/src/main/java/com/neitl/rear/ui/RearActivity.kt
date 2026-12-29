@@ -46,6 +46,7 @@ import com.neitl.rear.provider.CalendarReader
 import com.neitl.rear.provider.MediaControllerHelper
 import com.neitl.rear.provider.NotificationStore
 import com.neitl.rear.provider.NowPlayingInfo
+import com.neitl.rear.provider.RearCallState
 import com.neitl.rear.provider.RearNotificationItem
 import com.neitl.rear.service.RearKeeperService
 import com.neitl.rear.service.RearNotificationListener
@@ -92,6 +93,7 @@ class RearActivity : Activity() {
     private var monthEvents: List<CalendarEvent> = emptyList()
     private var alarms: List<AlarmEntry> = emptyList()
     private var notifications: List<RearNotificationItem> = emptyList()
+    private var activeCall: RearCallState? = null
     private var nowPlaying: NowPlayingInfo? = null
     private var volumePercent: Int = 0
     private var receiverRegistered = false
@@ -138,6 +140,12 @@ class RearActivity : Activity() {
                 }
                 RearNotificationListener.ACTION_NOTIFICATIONS_UPDATED -> {
                     notifications = NotificationStore.load(this@RearActivity)
+                    if (!isFinishing && !isDestroyed) {
+                        renderUI()
+                    }
+                }
+                RearNotificationListener.ACTION_CALL_UPDATED -> {
+                    activeCall = NotificationStore.loadCall(this@RearActivity)
                     if (!isFinishing && !isDestroyed) {
                         renderUI()
                     }
@@ -285,11 +293,12 @@ class RearActivity : Activity() {
         applySafePadding()
         renderUI()
 
-        // Keep theme/offset/notification sync active even while Display 1 is paused/asleep
+        // Keep theme/offset/notification/call sync active even while Display 1 is paused/asleep
         if (!prefsSyncRegistered) {
             val syncFilter = IntentFilter().apply {
                 addAction(ACTION_SYNC_PREFS)
                 addAction(RearNotificationListener.ACTION_NOTIFICATIONS_UPDATED)
+                addAction(RearNotificationListener.ACTION_CALL_UPDATED)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -544,6 +553,7 @@ class RearActivity : Activity() {
         nowPlaying = MediaControllerHelper.readNowPlaying(this)
         volumePercent = MediaControllerHelper.getVolumePercent(this)
         notifications = NotificationStore.load(this)
+        activeCall = NotificationStore.loadCall(this)
         scheduleMediaTickerIfNeeded()
         bgExecutor.execute {
             val now = System.currentTimeMillis()
@@ -551,12 +561,14 @@ class RearActivity : Activity() {
             val mo = CalendarReader.getMonthEvents(this, y, m)
             val al = AlarmReader.readAllAlarms(this, now, allowShizukuDump = true)
             val notifs = NotificationStore.load(this)
+            val call = NotificationStore.loadCall(this)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 upcomingEvents = up
                 monthEvents = mo
                 alarms = al
                 notifications = notifs
+                activeCall = call
                 renderUI()
             }
         }
@@ -659,6 +671,14 @@ class RearActivity : Activity() {
         progressRestView = null
         posTimeTv = null
         durTimeTv = null
+        val call = activeCall
+        if (call != null) {
+            tabRow.visibility = View.GONE
+            contentBox.removeAllViews()
+            renderIncomingCall(call)
+            return
+        }
+        tabRow.visibility = View.VISIBLE
         renderTabBar()
         contentBox.removeAllViews()
         when (activeTab) {
@@ -668,6 +688,130 @@ class RearActivity : Activity() {
             RearTab.CALENDAR -> renderCalendar()
             RearTab.ALARMS -> renderAlarms()
         }
+    }
+
+    private fun renderIncomingCall(call: RearCallState) {
+        val density = resources.displayMetrics.density
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(theme.surface)
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), theme.accent)
+                cornerRadius = 6 * density
+            }
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        // Top badge: phone icon + app name
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        header.addView(ImageView(this).apply {
+            setImageDrawable(RearIconDrawable(RearIconKind.PHONE, theme.accent, dp(16)))
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                marginEnd = dp(6)
+            }
+        })
+        header.addView(
+            dpText(
+                "ЗВОНОК · ${call.appName.uppercase(ruLocale)}",
+                9.5f,
+                theme.accent,
+                singleLine = true
+            )
+        )
+        card.addView(header)
+
+        // Caller name / phone number
+        card.addView(TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
+            includeFontPadding = false
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            text = call.caller
+            setTextColor(theme.textPrimary)
+            setPadding(0, dp(2), 0, dp(3))
+        })
+
+        // Status subtitle (number / "Входящий вызов")
+        if (call.statusText.isNotEmpty() && !call.statusText.equals(call.caller, ignoreCase = true)) {
+            card.addView(dpText(call.statusText, 10f, theme.textSecondary, singleLine = true).apply {
+                setPadding(0, 0, 0, dp(10))
+            })
+        } else {
+            card.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(1, dp(8))
+            })
+        }
+
+        // Action buttons: Decline (red) & Answer (green/accent)
+        val declineAct = call.actions.firstOrNull { it.isDecline }
+        val answerAct = call.actions.firstOrNull { it.isAnswer }
+        val displayActions = when {
+            declineAct != null && answerAct != null -> listOf(declineAct, answerAct)
+            declineAct != null -> listOf(declineAct)
+            answerAct != null -> listOf(answerAct)
+            else -> call.actions.take(2)
+        }
+
+        if (displayActions.isNotEmpty()) {
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            displayActions.forEachIndexed { idx, act ->
+                val strokeColor = when {
+                    act.isDecline -> theme.danger
+                    act.isAnswer -> theme.accent
+                    else -> theme.border
+                }
+                val textColor = when {
+                    act.isDecline -> theme.danger
+                    act.isAnswer -> theme.accent
+                    else -> theme.textPrimary
+                }
+                val btn = TextView(this).apply {
+                    typeface = Typeface.MONOSPACE
+                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
+                    includeFontPadding = false
+                    maxLines = 1
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                    text = act.label
+                    gravity = Gravity.CENTER
+                    isFocusable = true
+                    isClickable = true
+                    background = GradientDrawable().apply {
+                        setColor(theme.pressed)
+                        setStroke((1.5f * density).toInt().coerceAtLeast(1), strokeColor)
+                        cornerRadius = 5 * density
+                    }
+                    setTextColor(textColor)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                        if (idx < displayActions.lastIndex) marginEnd = dp(6)
+                    }
+                    setOnClickListener {
+                        RearNotificationListener.triggerCallAction(this@RearActivity, act.index)
+                    }
+                }
+                btnRow.addView(btn)
+            }
+            card.addView(btnRow)
+        }
+
+        contentBox.addView(card)
     }
 
     private fun renderTabBar() {

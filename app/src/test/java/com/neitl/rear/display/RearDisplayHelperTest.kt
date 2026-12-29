@@ -5,6 +5,8 @@ import com.neitl.rear.data.RearTab
 import com.neitl.rear.provider.AlarmReader
 import com.neitl.rear.provider.MediaControllerHelper
 import com.neitl.rear.provider.NotificationStore
+import com.neitl.rear.provider.RearCallAction
+import com.neitl.rear.provider.RearCallState
 import com.neitl.rear.provider.RearNotificationItem
 import com.neitl.rear.ui.RearActivity
 import com.neitl.rear.ui.ThemeId
@@ -242,5 +244,47 @@ class RearDisplayHelperTest {
         )
         val roundTrip = NotificationStore.deserialize(NotificationStore.serialize(items))
         assertEquals(items, roundTrip)
+    }
+
+    @Test
+    fun detectsClassifiesAndSerializesIncomingCalls() {
+        assertEquals(
+            true,
+            NotificationStore.isIncomingCallNotification(
+                packageName = "com.android.incallui",
+                category = "call",
+                template = null,
+                isOngoing = true,
+                hasActions = true
+            )
+        )
+        assertEquals(
+            true,
+            NotificationStore.isIncomingCallNotification(
+                packageName = "org.telegram.messenger",
+                category = "call",
+                template = "android.app.Notification\$CallStyle",
+                isOngoing = true,
+                hasActions = true
+            )
+        )
+        val dec = NotificationStore.classifyCallAction("Отклонить", 0)
+        val ans = NotificationStore.classifyCallAction("Ответить", 1)
+        assertEquals(true, dec.isDecline)
+        assertEquals(false, dec.isAnswer)
+        assertEquals(true, ans.isAnswer)
+        assertEquals(false, ans.isDecline)
+
+        val state = RearCallState(
+            key = "call_1",
+            packageName = "com.android.incallui",
+            appName = "Телефон",
+            caller = "+7 999 123-45-67",
+            statusText = "Входящий вызов",
+            postTime = 1798300000000L,
+            actions = listOf(dec, ans)
+        )
+        val decoded = NotificationStore.deserializeCall(NotificationStore.serializeCall(state))
+        assertEquals(state, decoded)
     }
 }

@@ -15,7 +15,8 @@ enum class RearIconKind {
     CALENDAR,
     ALARM,
     VOLUME,
-    CLOSE
+    CLOSE,
+    PHONE
 }
 
 /**
@@ -63,6 +64,7 @@ class RearIconDrawable(
             RearIconKind.ALARM -> drawAlarmClock(canvas, cx, cy, s)
             RearIconKind.VOLUME -> drawVolume(canvas, cx, cy, s)
             RearIconKind.CLOSE -> drawClose(canvas, cx, cy, s)
+            RearIconKind.PHONE -> drawPhone(canvas, cx, cy, s)
         }
     }
 
@@ -149,6 +151,21 @@ class RearIconDrawable(
         val d = s * 0.24f
         canvas.drawLine(cx - d, cy - d, cx + d, cy + d, strokePaint)
         canvas.drawLine(cx + d, cy - d, cx - d, cy + d, strokePaint)
+    }
+
+    private fun drawPhone(canvas: Canvas, cx: Float, cy: Float, s: Float) {
+        val half = s * 0.30f
+        path.reset()
+        path.moveTo(cx - half * 0.85f, cy - half * 0.35f)
+        path.quadTo(cx - half * 0.85f, cy + half * 0.85f, cx + half * 0.35f, cy + half * 0.85f)
+        path.lineTo(cx + half * 0.85f, cy + half * 0.45f)
+        path.lineTo(cx + half * 0.45f, cy + half * 0.12f)
+        path.lineTo(cx + half * 0.18f, cy + half * 0.30f)
+        path.quadTo(cx - half * 0.18f, cy + half * 0.18f, cx - half * 0.30f, cy - half * 0.18f)
+        path.lineTo(cx - half * 0.12f, cy - half * 0.45f)
+        path.lineTo(cx - half * 0.45f, cy - half * 0.85f)
+        path.close()
+        canvas.drawPath(path, strokePaint)
     }
 
     private fun drawCalendar(canvas: Canvas, cx: Float, cy: Float, s: Float, sw: Float) {

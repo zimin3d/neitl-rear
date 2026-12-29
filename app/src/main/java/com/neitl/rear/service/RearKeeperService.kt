@@ -155,6 +155,13 @@ class RearKeeperService : Service() {
             launchRearNow(reason = "manual", forceWake = true, ignoreCooldown = true)
         } else if (intent?.action == ACTION_WAKE_FOR_NOTIF) {
             launchRearNow(reason = "notif_wake", forceWake = true, ignoreCooldown = false)
+        } else if (intent?.action == ACTION_WAKE_FOR_CALL) {
+            launchRearNow(
+                reason = "call_wake",
+                forceWake = true,
+                ignoreCooldown = true,
+                allowDuringCall = true
+            )
         }
         if (prefs.isAutoKeepOnRear()) {
             scheduleKeepAlive()
@@ -271,10 +278,11 @@ class RearKeeperService : Service() {
     private fun launchRearNow(
         reason: String,
         forceWake: Boolean,
-        ignoreCooldown: Boolean = false
+        ignoreCooldown: Boolean = false,
+        allowDuringCall: Boolean = false
     ) {
         if (!prefs.isAutoKeepOnRear() && !forceWake) return
-        if (isInPhoneCall()) return
+        if (!allowDuringCall && isInPhoneCall()) return
         val now = SystemClock.elapsedRealtime()
         if (!ignoreCooldown && (now - lastLaunchElapsedMs) < LAUNCH_COOLDOWN_MS) return
         lastLaunchElapsedMs = now
@@ -356,6 +364,7 @@ class RearKeeperService : Service() {
 
         const val ACTION_SHOW_NOW = "com.neitl.rear.ACTION_SHOW_NOW"
         const val ACTION_WAKE_FOR_NOTIF = "com.neitl.rear.ACTION_WAKE_FOR_NOTIF"
+        const val ACTION_WAKE_FOR_CALL = "com.neitl.rear.ACTION_WAKE_FOR_CALL"
         const val ACTION_STOP = "com.neitl.rear.ACTION_STOP"
         const val ACTION_REAR_VISIBILITY = "com.neitl.rear.ACTION_REAR_VISIBILITY"
         const val EXTRA_VISIBLE = "visible"
@@ -374,6 +383,13 @@ class RearKeeperService : Service() {
         fun wakeForNotification(context: Context) {
             val i = Intent(context, RearKeeperService::class.java).apply {
                 action = ACTION_WAKE_FOR_NOTIF
+            }
+            ContextCompat.startForegroundService(context, i)
+        }
+
+        fun wakeForCall(context: Context) {
+            val i = Intent(context, RearKeeperService::class.java).apply {
+                action = ACTION_WAKE_FOR_CALL
             }
             ContextCompat.startForegroundService(context, i)
         }
